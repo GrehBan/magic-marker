@@ -267,6 +267,39 @@ The names follow `model_fields`, so `ClassVar` attributes are not included.
 Pydantic evaluates annotations itself, including strings, so the promise not
 to execute them does not cover models.
 
+## Dataclasses
+
+`magic_marker.dataclasses` does the same for the fields of a dataclass:
+
+```python
+from dataclasses import dataclass
+from typing import Annotated
+
+from magic_marker import Marker
+from magic_marker.dataclasses import (
+    find_meta_annotation_in_dataclass_attributes,
+)
+
+
+class Field(Marker, paths=("secret",)):
+    pass
+
+
+@dataclass
+class User:
+    name: str
+    password: "Annotated[str, Field.secret]"
+
+
+found = find_meta_annotation_in_dataclass_attributes(Field.secret, User)
+assert found == ["password"]
+```
+
+The names follow `dataclasses.fields`, so `ClassVar` and `InitVar` attributes
+are not included. An inherited field is read with the names of the class that
+declares it. A dataclass keeps quoted annotations as text, so they are not
+executed.
+
 ## Detecting `ClassVar`
 
 ```python

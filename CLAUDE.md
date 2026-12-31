@@ -22,7 +22,7 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pyte
 - Keep the code valid on 3.14: no `sentinel` builtin or other 3.15 additions.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
-- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `pydantic.py` sits above `introspection`. The one exception is the import inside `Marker.exists`.
+- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
 
 ## Architecture
 
@@ -40,7 +40,10 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
 - It reads `__pydantic_fields__` through protocols; pydantic is a dev dependency only, used by the tests.
-- The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py`.
+- The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py`.
+
+**`dataclasses.py`: dataclass fields.**
+- It searches `fields(cls)`, and takes as `owner` the class that declared each `Field`, found by the identity of the object in `__dataclass_fields__`.
 
 ## Invariants
 

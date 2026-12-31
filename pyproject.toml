@@ -104,7 +104,7 @@ root_packages = ["magic_marker"]
 name = "Inspection depends on markers, never the reverse"
 type = "layers"
 layers = [
-    "magic_marker.pydantic",
+    "magic_marker.dataclasses | magic_marker.pydantic",
     "magic_marker.introspection",
     "magic_marker.marker | magic_marker._sentinel",
 ]
