@@ -253,10 +253,9 @@ def test_misspelled_path_in_string_raises(
     "source",
     [
         "list[" * 300 + "int" + "]" * 300,
-        "a" + ".a" * 200_000,
         "-" * 200_000 + "a",
     ],
-    ids=["brackets", "attributes", "unary"],
+    ids=["brackets", "unary"],
 )
 def test_too_complex_annotation_raises(source: str) -> None:
     """A parser limit is reported instead of looking like no match."""
@@ -264,6 +263,31 @@ def test_too_complex_annotation_raises(source: str) -> None:
         found(source)
     with pytest.raises(AnnotationTooComplexError):
         is_classvar(source, Model)
+
+
+@pytest.mark.parametrize("error", [RecursionError, MemoryError])
+def test_parser_resource_errors_are_reported(
+    error: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Running out of parser resources is not treated as invalid text."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr("ast.parse", fail)
+        with pytest.raises(AnnotationTooComplexError):
+            # Parsed strings are cached, so each case needs its own.
+            found(f"never_parsed_{error.__name__}")
+
+
+def test_long_attribute_chain() -> None:
+    """Whether the parser accepts it depends on the size of the C stack."""
+    try:
+        result = found("a" + ".a" * 200_000)
+    except AnnotationTooComplexError:
+        return
+    assert result is False
 
 
 @pytest.mark.parametrize("source", ["a b", "(", "a[", ")", "\x00", ""])
