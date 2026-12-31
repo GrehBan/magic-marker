@@ -106,6 +106,8 @@ layers = [
     "magic_marker.introspection",
     "magic_marker.marker | magic_marker._sentinel",
 ]
+# ``Marker.exists`` imports the search inside the method.
+ignored_imports = ["magic_marker.marker -> magic_marker.introspection"]
 
 [tool.mypy]
 python_version = "3.14"

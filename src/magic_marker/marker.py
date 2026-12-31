@@ -104,3 +104,28 @@ class Marker(metaclass=MarkerMeta):
     def __repr__(self) -> str:
         """Return a readable representation of the marker."""
         return f"{type(self).__name__}({self.name!r})"
+
+    def exists(self, annotation: object, owner: type) -> bool:
+        """Check whether ``annotation`` contains this marker.
+
+        A shortcut for ``meta_annotation_exists(annotation, self, owner)``.
+        The method takes its name from the paths, so ``marker.exists`` is
+        never a child marker.
+
+        Args:
+            annotation: Annotation object or string to inspect.
+            owner: Class whose namespace is used for string name resolution.
+
+        Returns:
+            Whether the marker was found.
+
+        Raises:
+            AnnotationTooComplexError: A string annotation is nested too
+                deeply.
+            UnknownMarkerError: A string names a path that its marker class
+                does not declare.
+        """
+        # Imported here because ``introspection`` imports this module.
+        from magic_marker.introspection import meta_annotation_exists
+
+        return meta_annotation_exists(annotation, self, owner)

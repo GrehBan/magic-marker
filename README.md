@@ -102,8 +102,10 @@ assert repr(Field.user.id) == "Field('user.id')"
 assert Field.usre != Field.user  # a misspelling is just another marker
 ```
 
-Names that start with `_` always raise `AttributeError`. `name` is a real
-attribute of marker instances: `Field("a").name` is the string `"a"`.
+Names that start with `_` always raise `AttributeError`. Two names are real
+attributes of marker instances and cannot continue a path: `name`, so that
+`Field("a").name` is the string `"a"`, and the `exists` method. A class with
+`paths` cannot declare `exists` at all.
 
 ### Equality
 
@@ -175,6 +177,26 @@ assert meta_annotation_exists(annotation, required, Model)
 assert meta_annotation_exists(annotation, Required, Model)
 ```
 
+A marker can also search for itself. `marker.exists(annotation, owner)` is a
+shortcut for `meta_annotation_exists(annotation, marker, owner)`:
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker
+
+
+class Field(Marker, paths=("required",)):
+    pass
+
+
+class Model:
+    value: Annotated[str, Field.required]
+
+
+assert Field.required.exists(Model.__annotations__["value"], Model)
+```
+
 ## Detecting `ClassVar`
 
 ```python
@@ -191,6 +213,10 @@ class Settings:
 assert is_classvar(Settings.__annotations__["timeout"], Settings)
 assert is_classvar(Settings.__annotations__["retries"], Settings)
 ```
+
+A `ForwardRef` is read like a string, so `ClassVar` is also recognized when it
+is not imported at runtime and the annotations were read with
+`Format.FORWARDREF`.
 
 ## Reading annotations
 

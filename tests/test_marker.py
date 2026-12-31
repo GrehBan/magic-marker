@@ -1,5 +1,7 @@
 """Tests for marker objects."""
 
+from typing import Annotated
+
 import pytest
 
 from magic_marker import Marker, UnknownMarkerError
@@ -114,7 +116,17 @@ def test_subclass_inherits_and_extends_paths() -> None:
 
 @pytest.mark.parametrize(
     "path",
-    ["", "a..b", "_private", "a._b", "not-a-name", "a.name", "helper"],
+    [
+        "",
+        "a..b",
+        "_private",
+        "a._b",
+        "not-a-name",
+        "a.name",
+        "helper",
+        "exists",
+        "a.exists",
+    ],
 )
 def test_unreachable_declaration_raises(path: str) -> None:
     """A path that attribute access cannot produce is rejected."""
@@ -154,3 +166,42 @@ def test_equality_includes_extra_attributes() -> None:
     """Markers with different state are not equal."""
     assert Tagged("page", 1) == Tagged("page", 1)
     assert Tagged("page", 1) != Tagged("page", 2)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        Annotated[int, Request.body],
+        list[Annotated[int, Request("body")]],
+        "Annotated[int, Request.body]",
+    ],
+)
+def test_exists_finds_the_marker(annotation: object) -> None:
+    """The method searches objects and strings."""
+    assert Request.body.exists(annotation, Request)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        int,
+        Annotated[int, Request.query],
+        Annotated[int, Extended.body],
+        "Annotated[int, Request.query]",
+    ],
+)
+def test_exists_ignores_other_markers(annotation: object) -> None:
+    """Another path or another class is not this marker."""
+    assert not Request.body.exists(annotation, Request)
+
+
+def test_exists_reports_a_misspelled_path() -> None:
+    """Errors from the search are not swallowed."""
+    with pytest.raises(UnknownMarkerError):
+        Request.body.exists("Annotated[int, Request.bdy]", Request)
+
+
+def test_exists_is_not_a_path_segment() -> None:
+    """The method name is taken from the paths of open classes too."""
+    assert not isinstance(Field("a").exists, Marker)
+    assert not isinstance(Field.exists, Marker)

@@ -219,6 +219,8 @@ def test_finds_dotted_path(annotation: str, target: object) -> None:
         ("Annotated[int, body.name]", "body.name"),
         ("Annotated[int, body._hidden]", "body._hidden"),
         ("Annotated[int, body.helper]", "body.helper"),
+        ("Annotated[int, body.exists]", "body.exists"),
+        ("Annotated[int, Field.body.exists]", "body.exists"),
         ("Annotated[int, body.path.name]", "body.path.name"),
         ("Annotated[int, Field.body.helper]", "body.helper"),
     ],
@@ -304,6 +306,9 @@ def test_string_inspection_does_not_execute_code() -> None:
         "typing.ClassVar[int]",
         "typing_extensions.ClassVar[int]",
         "'ClassVar[int]'",
+        ForwardRef("ClassVar"),
+        ForwardRef("ClassVar[int]"),
+        ForwardRef("typing.ClassVar[int]"),
     ],
 )
 def test_is_classvar(annotation: object) -> None:
@@ -312,8 +317,28 @@ def test_is_classvar(annotation: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "annotation", [int, "int", "list[ClassVar[int]]", None]
+    "annotation",
+    [
+        int,
+        "int",
+        "list[ClassVar[int]]",
+        None,
+        ForwardRef("int"),
+        ForwardRef("list[ClassVar[int]]"),
+        ForwardRef("ClassVar[int] | None"),
+    ],
 )
 def test_is_not_classvar(annotation: object) -> None:
     """Only an outer ``ClassVar`` counts."""
     assert not is_classvar(annotation, Model)
+
+
+def test_is_classvar_without_runtime_import() -> None:
+    """``ClassVar`` missing at runtime arrives as a forward reference."""
+    namespace: dict[str, object] = {"__name__": __name__}
+    exec("class Record:\n    value: ClassVar[int]\n", namespace)
+    record = namespace["Record"]
+    assert isinstance(record, type)
+    annotation = get_annotations(record, format=Format.FORWARDREF)["value"]
+    assert isinstance(annotation, ForwardRef)
+    assert is_classvar(annotation, record)

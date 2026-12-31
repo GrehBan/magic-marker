@@ -107,7 +107,7 @@ def is_classvar(annotation: object, owner: type) -> bool:
     """Check whether an annotation represents ``ClassVar``.
 
     Args:
-        annotation: Annotation object or string to inspect.
+        annotation: Annotation object, string or ``ForwardRef`` to inspect.
         owner: Class whose namespace is used for string name resolution.
 
     Returns:
@@ -116,6 +116,8 @@ def is_classvar(annotation: object, owner: type) -> bool:
     Raises:
         AnnotationTooComplexError: A string annotation is nested too deeply.
     """
+    if isinstance(annotation, ForwardRef):
+        annotation = annotation.__forward_arg__
     if annotation is ClassVar or get_origin(annotation) is ClassVar:
         return True
     if not isinstance(annotation, str):

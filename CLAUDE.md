@@ -22,7 +22,7 @@ uv run --isolated --no-default-groups --with pytest -p 3.14 pytest      # minimu
 - Keep the code valid on 3.14: no `sentinel` builtin or other 3.15 additions.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
-- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse.
+- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. The one exception is the import inside `Marker.exists`.
 
 ## Architecture
 
@@ -30,7 +30,7 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 
 **`marker.py`: markers.**
 - A marker is its exact class plus a dotted `name`. `==` also compares extra instance attributes; annotation search does not.
-- Unknown public attributes create child markers on instances and on classes (`MarkerMeta.__getattr__`).
+- Unknown public attributes create child markers on instances and on classes (`MarkerMeta.__getattr__`). Every public method added to `Marker` removes that name from the paths; `exists` is one.
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
 **`introspection.py`: two paths that meet.**
