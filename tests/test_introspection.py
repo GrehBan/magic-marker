@@ -15,6 +15,7 @@ from magic_marker import (
     is_classvar,
     meta_annotation_exists,
 )
+from magic_marker.introspection import find_meta_annotation_in_mapping
 
 
 class Field(Marker):
@@ -445,3 +446,25 @@ def test_find_in_class_reports_a_redeclared_attribute_once() -> None:
         "first",
         "second",
     ]
+
+
+def test_find_in_mapping_keeps_the_order_of_the_mapping() -> None:
+    """Names are returned as the mapping lists them."""
+    annotations = {
+        "b": Annotated[int, required],
+        "skipped": int,
+        "a": "Annotated[int, required]",
+    }
+    assert find_meta_annotation_in_mapping(required, annotations, Model) == [
+        "b",
+        "a",
+    ]
+
+
+def test_find_in_mapping_reads_strings_with_the_owner() -> None:
+    """The owner decides what a name in a string means."""
+    annotations = {"x": "Annotated[int, local]"}
+    assert find_meta_annotation_in_mapping(Parent.local, annotations, Parent)
+    assert not find_meta_annotation_in_mapping(
+        Parent.local, annotations, Model
+    )

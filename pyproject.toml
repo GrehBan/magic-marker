@@ -11,6 +11,7 @@ dev = [
     "import-linter>=2.18",
     "mypy>=2.5.0",
     "pip-audit>=2.10.1",
+    "pydantic>=2.14.4",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
@@ -103,6 +104,7 @@ root_packages = ["magic_marker"]
 name = "Inspection depends on markers, never the reverse"
 type = "layers"
 layers = [
+    "magic_marker.pydantic",
     "magic_marker.introspection",
     "magic_marker.marker | magic_marker._sentinel",
 ]

@@ -107,6 +107,36 @@ def meta_annotation_exists(  # noqa: C901
     return False
 
 
+def find_meta_annotation_in_mapping(
+    meta_annotation: object,
+    mapping: Mapping[str, object],
+    owner: type,
+) -> list[str]:
+    """Find the names whose annotations carry metadata.
+
+    Args:
+        meta_annotation: Metadata or alias to find.
+        mapping: Annotations by name.
+        owner: Class whose namespace is used for string name resolution.
+
+    Returns:
+        Matching names in the order of the mapping.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    matches: dict[str, bool] = {}
+
+    for name, annotation in mapping.items():
+        matches[name] = meta_annotation_exists(
+            annotation, meta_annotation, owner
+        )
+
+    return [name for name, matched in matches.items() if matched]
+
+
 def find_meta_annotation_in_class_attributes(
     meta_annotation: object, owner: type
 ) -> list[str]:
@@ -133,10 +163,10 @@ def find_meta_annotation_in_class_attributes(
     matches: dict[str, bool] = {}
     for cls in reversed(owner.__mro__):
         annotations = get_annotations(cls, format=Format.FORWARDREF)
-        for name, annotation in annotations.items():
-            matches[name] = meta_annotation_exists(
-                annotation, meta_annotation, cls
-            )
+        found = find_meta_annotation_in_mapping(
+            meta_annotation, annotations, cls
+        )
+        matches.update({name: name in found for name in annotations})
     return [name for name, matched in matches.items() if matched]
 
 

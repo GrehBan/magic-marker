@@ -12,7 +12,7 @@ def test_imports_without_third_party_packages() -> None:
     """The package declares no dependencies, so it must need none."""
     code = (
         f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r});"
-        " import magic_marker"
+        " import magic_marker, magic_marker.pydantic"
     )
     subprocess.run([sys.executable, "-I", "-S", "-c", code], check=True)
 

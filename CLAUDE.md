@@ -16,13 +16,13 @@ uv run pip-audit
 uv run pytest
 uv run pytest tests/test_marker.py::test_equality_uses_class_and_name   # one test
 uv run pytest --cov                                                     # 90% branch floor
-uv run --isolated --no-default-groups --with pytest -p 3.14 pytest      # minimum Python
+uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pytest      # minimum Python
 ```
 
 - Keep the code valid on 3.14: no `sentinel` builtin or other 3.15 additions.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
-- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. The one exception is the import inside `Marker.exists`.
+- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `pydantic.py` sits above `introspection`. The one exception is the import inside `Marker.exists`.
 
 ## Architecture
 
@@ -37,6 +37,10 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `find_meta_annotation_in_class_attributes` reads each class of the MRO with `Format.FORWARDREF` and searches every annotation with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
 - `meta_annotation_exists` walks live annotation objects with an explicit work list.
 - For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
+
+**`pydantic.py`: pydantic models, without importing pydantic.**
+- It reads `__pydantic_fields__` through protocols; pydantic is a dev dependency only, used by the tests.
+- The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py`.
 
 ## Invariants
 

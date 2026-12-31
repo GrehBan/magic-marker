@@ -235,6 +235,38 @@ This function reads the annotations of the class itself, so unquoted
 annotations are executed, as described in
 [Reading annotations](#reading-annotations).
 
+## Pydantic models
+
+`magic_marker.pydantic` searches the fields that pydantic collected for a
+model. It does not import pydantic, so the library still has no runtime
+dependencies.
+
+```python
+from typing import Annotated
+
+from pydantic import BaseModel
+
+from magic_marker import Marker
+from magic_marker.pydantic import find_meta_annotation_in_pydantic_attributes
+
+
+class Field(Marker, paths=("secret",)):
+    pass
+
+
+class User(BaseModel):
+    name: str
+    password: Annotated[str, Field.secret]
+
+
+found = find_meta_annotation_in_pydantic_attributes(Field.secret, User)
+assert found == ["password"]
+```
+
+The names follow `model_fields`, so `ClassVar` attributes are not included.
+Pydantic evaluates annotations itself, including strings, so the promise not
+to execute them does not cover models.
+
 ## Detecting `ClassVar`
 
 ```python
@@ -332,5 +364,5 @@ Check the minimum supported Python without touching the development
 environment:
 
 ```bash
-uv run --isolated --no-default-groups --with pytest -p 3.14 pytest
+uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pytest
 ```
