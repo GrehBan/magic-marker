@@ -11,6 +11,8 @@ dev = [
     "import-linter>=2.18",
     "mypy>=2.5.0",
     "pip-audit>=2.10.1",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
 
@@ -33,6 +35,9 @@ exclude = [
     "scripts",
     "*.egg-info",
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D106"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -71,7 +76,7 @@ packages = ["src/magic_marker"]
 
 [tool.hatch.build.targets.sdist]
 only-include = [
-    "src/typed_exceptions",
+    "src/magic_marker",
     "pyproject.toml",
     "README.md",
     ".python-version",
@@ -93,6 +98,14 @@ show_missing = true
 
 [tool.importlinter]
 root_packages = ["magic_marker"]
+
+[[tool.importlinter.contracts]]
+name = "Inspection depends on markers, never the reverse"
+type = "layers"
+layers = [
+    "magic_marker.introspection",
+    "magic_marker.marker | magic_marker._sentinel",
+]
 
 [tool.mypy]
 python_version = "3.15"

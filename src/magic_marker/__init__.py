@@ -1,6 +1,8 @@
 """Public package for magic-marker annotation introspection."""
 
+from magic_marker._sentinel import MISSING
 from magic_marker.introspection import (
+    AnnotationTooComplexError,
     annotation_names,
     declared_annotations,
     is_classvar,
@@ -17,6 +19,8 @@ from magic_marker.marker import (
 )
 
 __all__ = [
+    "MISSING",
+    "AnnotationTooComplexError",
     "Marker",
     "MarkerMeta",
     "MarkerRegistry",

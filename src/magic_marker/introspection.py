@@ -1,11 +1,15 @@
-"""Non-evaluating string introspection and Python 3.14 annotation access."""
+"""Non-evaluating string introspection and Python 3.15 annotation access."""
 
 from __future__ import annotations
 
 import ast
 import sys
-from annotationlib import Format, get_annotations
-from collections.abc import Iterator
+from annotationlib import (
+    Format,
+    get_annotate_from_class_namespace,
+    get_annotations,
+)
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from types import ModuleType
 from typing import (
@@ -34,6 +38,10 @@ _LITERAL_NAMES = frozenset(
 )
 
 
+class AnnotationTooComplexError(ValueError):
+    """Raised when a string annotation is too deeply nested to parse."""
+
+
 def _matches(item: object, target: object) -> bool:
     """Compare metadata without invoking arbitrary ``__eq__`` methods."""
     return item is target or (
@@ -42,6 +50,43 @@ def _matches(item: object, target: object) -> bool:
         and type(item) is type(target)
         and item.name == target.name
     )
+
+
+def _is_child_path(
+    tail: list[str], target: Marker, root: list[Mapping[str, object]]
+) -> bool:
+    """Check that ``tail`` would only create child markers on a live marker.
+
+    A private name or an existing attribute ends the chain of child markers.
+    """
+    child = [vars(target), *(vars(c) for c in type(target).__mro__)]
+    for index, part in enumerate(tail):
+        namespaces = child if index else root
+        if part.startswith("_") or any(part in n for n in namespaces):
+            return False
+    return True
+
+
+def _matches_path(name: str, target: Marker, owner: type) -> bool:
+    """Match a dotted marker path without creating any marker."""
+    parts = name.split(".")
+    for index in range(1, len(parts)):
+        head, tail = parts[:index], parts[index:]
+        root = resolve_qualified_name(head, owner)
+        if root is MISSING:
+            root = Marker.__registry__.resolve(".".join(head), owner)
+        namespaces: list[Mapping[str, object]]
+        if root is type(target):
+            namespaces = [vars(c) for c in root.__mro__]
+            path = ".".join(tail)
+        elif isinstance(root, Marker) and type(root) is type(target):
+            namespaces = [vars(root), *(vars(c) for c in type(root).__mro__)]
+            path = ".".join([cast("str", vars(root)["name"]), *tail])
+        else:
+            continue
+        if path == target.name and _is_child_path(tail, target, namespaces):
+            return True
+    return False
 
 
 def _expand_string(  # noqa: C901
@@ -55,19 +100,16 @@ def _expand_string(  # noqa: C901
                 value = registry.resolve(name, owner)
                 if value is None:
                     continue
+            elif isinstance(value, (str, list, tuple)):
+                # Class attribute values are field defaults, not annotations.
+                if not _resolve(name.split("."), owner)[1]:
+                    continue
             pending.append(value)
         elif value is not MISSING:
             if _matches(value, target):
                 return True
-        elif isinstance(target, Marker):
-            suffix = f".{target.name}"
-            if name.endswith(suffix):
-                root = name[: -len(suffix)]
-                cls = resolve_qualified_name(root.split("."), owner)
-                if cls is MISSING:
-                    cls = registry.resolve(root, owner)
-                if cls is type(target):
-                    return True
+        elif isinstance(target, Marker) and _matches_path(name, target, owner):
+            return True
     return False
 
 
@@ -87,6 +129,9 @@ def meta_annotation_exists(  # noqa: C901
 
     Returns:
         Whether the target metadata was found.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
     """
     pending: list[object] = [annotation]
     seen: dict[int, object] = {}
@@ -133,7 +178,13 @@ def meta_annotation_exists(  # noqa: C901
 
 
 def declared_annotations(cls: type) -> dict[str, Any]:
-    """Read class annotations, retaining unresolved forward references."""
+    """Read class annotations, retaining unresolved forward references.
+
+    This uses ``Format.FORWARDREF``, which runs the annotation code of the
+    class: calls in unquoted annotations are executed. Quoted annotations,
+    and all annotations under ``from __future__ import annotations``, are
+    returned as strings without being executed.
+    """
     return get_annotations(cls, format=Format.FORWARDREF)
 
 
@@ -156,7 +207,14 @@ def _parse(source: str) -> ast.expr | None:
     # ASTs are shared read-only. Never cache owners, resolved names or matches.
     try:
         return ast.parse(source, mode="eval").body
-    except SyntaxError, ValueError, RecursionError:
+    except (RecursionError, MemoryError) as error:
+        raise AnnotationTooComplexError(str(error)) from error
+    except SyntaxError as error:
+        # The tokenizer reports excessive bracket depth as a syntax error.
+        if str(error.msg).startswith("too many nested"):
+            raise AnnotationTooComplexError(error.msg) from error
+        return None
+    except ValueError:
         return None
 
 
@@ -186,22 +244,56 @@ def _dotted_name(node: ast.AST | None) -> str | None:
     return ".".join(reversed(parts))
 
 
+def _lookup(name: str, owner: type) -> tuple[object, bool]:
+    """Find a name for ``owner`` and report whether a module provided it.
+
+    The owner's namespace and module come first, then inherited attributes.
+    The module of a base class is used only if that base has annotations.
+    """
+    # ``object`` is skipped so that builtins are never resolved through it.
+    for cls in owner.__mro__[:-1] or owner.__mro__:
+        namespace = vars(cls)
+        value = namespace.get(name, MISSING)
+        if value is not MISSING:
+            return value, False
+        if cls is not owner and not (
+            "__annotations__" in namespace
+            or get_annotate_from_class_namespace(namespace) is not None
+        ):
+            continue
+        module = sys.modules.get(cls.__module__)
+        if module is not None:
+            value = vars(module).get(name, MISSING)
+            if value is not MISSING:
+                return value, True
+    return MISSING, False
+
+
+def _member(container: object, name: str) -> tuple[object, bool]:
+    """Read one dotted-name part from a module or class dictionary."""
+    if isinstance(container, ModuleType):
+        return vars(container).get(name, MISSING), True
+    if isinstance(container, type):
+        for cls in (container, *container.__mro__[1:-1]):
+            value = vars(cls).get(name, MISSING)
+            if value is not MISSING:
+                return value, False
+    return MISSING, False
+
+
+def _resolve(parts: list[str], owner: type) -> tuple[object, bool]:
+    """Resolve a dotted name and report whether a module holds the value."""
+    if not parts:
+        return MISSING, False
+    value, in_module = _lookup(parts[0], owner)
+    for part in parts[1:]:
+        value, in_module = _member(value, part)
+    return value, in_module
+
+
 def resolve_qualified_name(parts: list[str], owner: type) -> object:
     """Read a dotted name only from class and module dictionaries."""
-    if not parts:
-        return MISSING
-    value = vars(owner).get(parts[0], MISSING)
-    if value is MISSING:
-        module = sys.modules.get(owner.__module__)
-        if module is not None:
-            value = vars(module).get(parts[0], MISSING)
-    if len(parts) == 1:
-        return value
-    for part in parts[1:]:
-        if not isinstance(value, (ModuleType, type)):
-            return MISSING
-        value = vars(value).get(part, MISSING)
-    return value
+    return _resolve(parts, owner)[0]
 
 
 def annotation_names(annotation: str, owner: type) -> list[tuple[str, object]]:

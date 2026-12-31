@@ -1,8 +1,8 @@
 # magic-marker
 
 `magic-marker` is a small Python 3.15 library for creating typed markers,
-inspecting annotation metadata, and resolving forward references without
-eagerly executing arbitrary annotation expressions.
+inspecting annotation metadata, and resolving names in string annotations
+without executing them.
 
 It is useful for libraries that need to understand annotations while
 importing modules, building schemas, validating model fields, or implementing
@@ -69,23 +69,42 @@ assert meta_annotation_exists(annotation, body, CreateUserRequest)
 Markers can be chained by accessing attributes:
 
 ```python
-path = body.path.value
+from magic_marker import Marker
 
-print(path)  # Request('body.path.value')
-print(path.name)  # "body.path.value"
+
+class Request(Marker):
+    pass
+
+
+path = Request("body").path.value
+
+assert repr(path) == "Request('body.path.value')"
+assert path.name == "body.path.value"
 ```
 
 Unknown public attributes return a child marker of the same class. Accessing
 private attributes raises `AttributeError`:
 
 ```python
-Request("body").path  # Request('body.path')
+from magic_marker import Marker
+
+
+class Request(Marker):
+    pass
+
+
+assert Request("body").path == Request("body.path")
 
 try:
     Request("body")._private
 except AttributeError:
     pass
 ```
+
+Every public name is a valid path segment, so a misspelled attribute creates a
+new marker instead of raising an error. `name` is a real attribute of marker
+instances: `Request("body").name` is the string `"body"`, while `Request.name`
+on the class creates a marker.
 
 Marker subclasses are registered automatically when their classes are created.
 
@@ -111,15 +130,35 @@ path = PathMarker.REQUEST.PARAM
 print(repr(path))  # PathMarker('REQUEST.PARAM')
 ```
 
-Calling a marker registers a marker instance or PEP 695 alias:
+Calling a marker registers a marker or PEP 695 alias and returns it unchanged,
+so a marker also works as a decorator for `Marker` subclasses:
 
 ```python
-marker = Marker("field")
-marker(marker)
+from magic_marker import Marker
+
+field = Marker("field")
+
+
+@field
+class PathMarker(Marker):
+    pass
+
+
+assert isinstance(PathMarker, type)
 ```
 
-Calling an instance is mainly useful to the registry, and the call returns the
-same marker.
+Markers are equal when they have the same class, name and extra instance
+attributes, and they can be used in sets and as dictionary keys:
+
+```python
+from magic_marker import Marker
+
+assert Marker("query") == Marker("query")
+assert len({Marker("query"), Marker("query")}) == 1
+```
+
+Annotation search compares only the class and name. A subclass that stores
+more state should not rely on that state to tell markers apart in a search.
 
 ### `MarkerRegistry`
 
@@ -141,13 +180,22 @@ registry.register(authorization)
 ```
 
 `MarkerRegistry.resolve(name, owner)` provides a fallback lookup for names that
-are absent from an owner's namespace:
+are absent from an owner's namespace. The name may be fully qualified or
+relative to the owner's module:
 
 ```python
-resolved = registry.resolve(
-    "magic_marker.Header.authorization",
-    Header,
-)
+from magic_marker import Marker, MarkerRegistry
+
+
+class Header(Marker):
+    pass
+
+
+registry = MarkerRegistry()
+registry.register(Header("authorization"))
+
+assert registry.resolve("Header.authorization", Header) is Header
+assert registry.resolve(f"{__name__}.Header.authorization", Header) is Header
 ```
 
 Most applications should use `Marker.__registry__` rather than maintain a
@@ -185,20 +233,27 @@ references or arbitrary expressions.
 format:
 
 ```python
+from typing import ForwardRef
+
 from magic_marker import declared_annotations
 
 
 class User:
     name: "str"
+    group: Group
 
 
 annotations = declared_annotations(User)
-print(annotations)
-# {'name': ForwardRef('str')}
+assert annotations["name"] == "str"
+assert isinstance(annotations["group"], ForwardRef)
 ```
 
-This preserves unresolved forward references instead of immediately evaluating
-them.
+Quoted annotations stay strings. Unquoted names that cannot be resolved yet
+become `ForwardRef` objects.
+
+> **This function runs code.** Python evaluates unquoted annotations, so a call
+> such as `value: load()` is executed. To read annotations without executing
+> them, quote them or use `from __future__ import annotations`.
 
 ### Finding metadata
 
@@ -217,19 +272,23 @@ class Field(Marker):
 
 required = Field("required")
 
-annotation = list[Annotated[str, "required"]]
 
-# A string reference is resolved from owner dictionaries.
 class Model:
     pass
 
 
 # Markers compare by exact class and dotted name.
 assert meta_annotation_exists(
-    Annotated[str, required],
+    list[Annotated[str, required]],
     required,
     Model,
 )
+
+# A string annotation is parsed, and its names are resolved from the owner.
+assert meta_annotation_exists("Annotated[str, required]", required, Model)
+
+# A string used as metadata is just a string, not a reference to a marker.
+assert not meta_annotation_exists(Annotated[str, "required"], required, Model)
 ```
 
 The search handles:
@@ -264,6 +323,7 @@ class Field(Marker):
 required = Field("required")
 
 type Required[T] = Annotated[T, required]
+
 
 class Model:
     value: Required[str]
@@ -309,11 +369,16 @@ The function recognizes `ClassVar`, `typing.ClassVar`, and
 from magic_marker import string_annotation_head
 
 assert string_annotation_head("list[str]") == "list"
-assert string_annotation_head("typing.Annotated[str, marker]") == "typing.Annotated"
+head = string_annotation_head("typing.Annotated[str, marker]")
+assert head == "typing.Annotated"
 assert string_annotation_head("'typing.ClassVar[int]'") == "typing.ClassVar"
 ```
 
 Quoted annotations are unwrapped before parsing.
+
+Text that is not a Python expression has no head and no names. An annotation
+that is nested too deeply for the parser raises `AnnotationTooComplexError`
+instead, so it is not mistaken for a failed search.
 
 ### Resolving names safely
 
@@ -321,15 +386,25 @@ Quoted annotations are unwrapped before parsing.
 module dictionaries:
 
 ```python
-from magic_marker import resolve_qualified_name
+from magic_marker import MISSING, resolve_qualified_name
 
 
-class Model:
+class Base:
     marker = "marker"
 
 
-value = resolve_qualified_name(["marker"], Model)
+class Model(Base):
+    pass
+
+
+assert resolve_qualified_name(["marker"], Model) == "marker"
+assert resolve_qualified_name(["unknown"], Model) is MISSING
 ```
+
+A name is looked up in the owner, then in the owner's module, then in base
+classes. The module of a base class is searched only if that class declares
+annotations. To resolve an inherited annotation exactly as the base class
+would, pass the base class as `owner`.
 
 It does not invoke descriptors or call dotted attributes. `MISSING` is returned
 when any part cannot be resolved safely.
@@ -417,7 +492,24 @@ assert meta_annotation_exists(
 
 String matching uses the registry and class/module namespaces without calling
 dynamic marker attributes. For dotted marker paths, unresolved names are
-compared against the target marker's exact class and name.
+compared against the target marker's exact class and name. A path may start
+from a variable that holds a marker:
+
+```python
+from magic_marker import Marker, meta_annotation_exists
+
+body = Marker("body")
+
+
+class Handler:
+    pass
+
+
+assert meta_annotation_exists("Annotated[str, body.path]", body.path, Handler)
+```
+
+A string stored as a class attribute is treated as a field default, not as an
+annotation alias. Use a module-level string or a `type` statement for aliases.
 
 ## Safety and evaluation behavior
 
@@ -431,11 +523,16 @@ compared against the target marker's exact class and name.
 - Marker metadata is matched by identity or marker class and path.
 - Forward references are retained unless the caller explicitly chooses an
   evaluation operation.
+- Class attribute values are not parsed as annotation strings.
 - `Literal` values are not traversed as annotation references.
 - Calls and expression nodes in metadata positions are treated as opaque.
 
 These rules make annotation inspection predictable for framework code and
-reduce the risk of import-time side effects.
+reduce the risk of import-time side effects. They cover string inspection, with
+two operations that do run code:
+
+- `declared_annotations` evaluates unquoted annotations.
+- Following a PEP 695 alias evaluates its lazy definition.
 
 ## Package layout
 
@@ -456,12 +553,19 @@ uv sync --dev
 uv run ruff format .
 uv run ruff check .
 uv run mypy src
+uv run lint-imports
 ```
 
-Run tests when the test suite is present:
+Run the tests, which also execute every Python example in this file:
 
 ```bash
 uv run pytest
+```
+
+Measure branch coverage:
+
+```bash
+uv run pytest --cov
 ```
 
 The project configuration targets Python 3.15 and enables strict mypy and

@@ -30,10 +30,15 @@ class MarkerRegistry:
         self.types[name] = cls
 
     def resolve(self, name: str, owner: type) -> _MarkerType | None:
-        """Resolve a marker name absent from the owner's namespace."""
-        if "." not in name:
-            name = f"{owner.__module__}.{name}"
-        return self.types.get(name)
+        """Resolve a marker name absent from the owner's namespace.
+
+        The name is tried as a fully qualified name first and then as a name
+        relative to the owner's module.
+        """
+        found = self.types.get(name)
+        if found is None:
+            found = self.types.get(f"{owner.__module__}.{name}")
+        return found
 
 
 class MarkerMeta(type):
@@ -66,10 +71,23 @@ class Marker(metaclass=MarkerMeta):
             raise AttributeError(name)
         return type(self)(f"{self.name}.{name}")
 
-    def __call__(self, instance: _Marker) -> Self:
-        """Register an instance or alias and return this marker."""
+    def __call__[T: _Marker](self, instance: T) -> T:
+        """Register a marker or alias and return it unchanged.
+
+        Returning the argument makes a marker safe to use as a decorator.
+        """
         self.__registry__.register(instance)
-        return self
+        return instance
+
+    def __eq__(self, other: object) -> bool:
+        """Compare markers of the same class by name and extra attributes."""
+        if not isinstance(other, Marker) or type(other) is not type(self):
+            return NotImplemented
+        return vars(self) == vars(other)
+
+    def __hash__(self) -> int:
+        """Hash by marker class and name."""
+        return hash((type(self), self.name))
 
     def __repr__(self) -> str:
         """Return a readable representation of the marker."""
