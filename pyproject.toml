@@ -3,6 +3,7 @@ name = "magic-marker"
 version = "0.1.0"
 description = "Typed marker and non-evaluating annotation introspection utilities"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.14"
 dependencies = []
 
