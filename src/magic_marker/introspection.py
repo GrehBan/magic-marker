@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import ast
 import sys
-from annotationlib import get_annotate_from_class_namespace
+from annotationlib import (
+    Format,
+    get_annotate_from_class_namespace,
+    get_annotations,
+)
 from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from types import ModuleType
@@ -101,6 +105,39 @@ def meta_annotation_exists(  # noqa: C901
             pending.append(current.__value__)
 
     return False
+
+
+def find_meta_annotation_in_class_attributes(
+    meta_annotation: object, owner: type
+) -> list[str]:
+    """Find the annotated attributes of a class that carry metadata.
+
+    Inherited annotations are included, and a redeclared attribute is judged
+    by its latest annotation. Each annotation is searched with the class that
+    declares it as the owner. String annotations are not evaluated, but
+    reading unquoted annotations runs their code.
+
+    Args:
+        meta_annotation: Metadata or alias to find.
+        owner: Class whose annotations are searched.
+
+    Returns:
+        Attribute names, base class attributes first, in declaration order.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    # A subclass overwrites the answer of its base and keeps the position.
+    matches: dict[str, bool] = {}
+    for cls in reversed(owner.__mro__):
+        annotations = get_annotations(cls, format=Format.FORWARDREF)
+        for name, annotation in annotations.items():
+            matches[name] = meta_annotation_exists(
+                annotation, meta_annotation, cls
+            )
+    return [name for name, matched in matches.items() if matched]
 
 
 def is_classvar(annotation: object, owner: type) -> bool:

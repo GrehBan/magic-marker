@@ -2,6 +2,7 @@
 
 from magic_marker.introspection import (
     AnnotationTooComplexError,
+    find_meta_annotation_in_class_attributes,
     is_classvar,
     meta_annotation_exists,
 )
@@ -11,6 +12,7 @@ __all__ = [
     "AnnotationTooComplexError",
     "Marker",
     "UnknownMarkerError",
+    "find_meta_annotation_in_class_attributes",
     "is_classvar",
     "meta_annotation_exists",
 ]

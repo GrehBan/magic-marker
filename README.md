@@ -53,6 +53,7 @@ assert meta_annotation_exists(
 | Name | Purpose |
 | --- | --- |
 | `meta_annotation_exists` | Find a marker, other metadata or an alias |
+| `find_meta_annotation_in_class_attributes` | List the attributes that have it |
 | `is_classvar` | Check whether an annotation is a `ClassVar` |
 | `Marker` | Base class for markers |
 | `UnknownMarkerError` | A marker path that was not declared |
@@ -197,6 +198,43 @@ class Model:
 assert Field.required.exists(Model.__annotations__["value"], Model)
 ```
 
+## Finding attributes of a class
+
+`find_meta_annotation_in_class_attributes(target, owner)` returns the names of
+the annotated attributes that carry the target:
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker, find_meta_annotation_in_class_attributes
+
+
+class Field(Marker, paths=("required",)):
+    pass
+
+
+class Model:
+    id: Annotated[int, Field.required]
+    note: str
+
+
+class User(Model):
+    name: "Annotated[str, Field.required]"
+
+
+found = find_meta_annotation_in_class_attributes(Field.required, User)
+assert found == ["id", "name"]
+```
+
+Inherited attributes come first, in declaration order. A redeclared attribute
+is judged by its latest annotation, and each annotation is read with the names
+of the class that declares it. `ClassVar` attributes are included; filter them
+with `is_classvar` if you need instance fields only.
+
+This function reads the annotations of the class itself, so unquoted
+annotations are executed, as described in
+[Reading annotations](#reading-annotations).
+
 ## Detecting `ClassVar`
 
 ```python
@@ -220,7 +258,8 @@ is not imported at runtime and the annotations were read with
 
 ## Reading annotations
 
-The library inspects annotations that you pass to it. Python runs unquoted
+Most of the library inspects annotations that you pass to it;
+`find_meta_annotation_in_class_attributes` reads them for you. Python runs unquoted
 annotations when you read them, so a call such as `value: load()` is executed
 by `cls.__annotations__` and by `annotationlib.get_annotations` in every
 format. To read annotations without executing them, quote them or use

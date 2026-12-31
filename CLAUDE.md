@@ -34,6 +34,7 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
 **`introspection.py`: two paths that meet.**
+- `find_meta_annotation_in_class_attributes` reads each class of the MRO with `Format.FORWARDREF` and searches every annotation with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
 - `meta_annotation_exists` walks live annotation objects with an explicit work list.
 - For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
 
@@ -49,7 +50,7 @@ Inspecting a string annotation has no side effects. Keep these when changing `in
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.
 - Do not traverse `Literal` arguments. Calls, strings and arbitrary expressions in `Annotated` metadata positions stay opaque.
-- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations, which is why the library does not read them: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
+- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations, which only `find_meta_annotation_in_class_attributes` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
 
 ## Style
 

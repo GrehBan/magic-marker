@@ -11,6 +11,7 @@ from magic_marker import (
     AnnotationTooComplexError,
     Marker,
     UnknownMarkerError,
+    find_meta_annotation_in_class_attributes,
     is_classvar,
     meta_annotation_exists,
 )
@@ -342,3 +343,105 @@ def test_is_classvar_without_runtime_import() -> None:
     annotation = get_annotations(record, format=Format.FORWARDREF)["value"]
     assert isinstance(annotation, ForwardRef)
     assert is_classvar(annotation, record)
+
+
+class Parent:
+    """A class with marked and unmarked attributes."""
+
+    local = Field("local")
+
+    first: Annotated[int, required]
+    plain: int
+    second: "Annotated[int, required]"  # noqa: UP037
+    replaced: Annotated[int, required]
+    own: "Annotated[int, local]"  # noqa: UP037
+
+
+class Derived(Parent):
+    """A subclass that redeclares attributes and shadows a name."""
+
+    local = "not a marker"
+
+    last: Required[str]
+    plain: Annotated[int, required]
+    replaced: int
+
+
+def test_find_in_class_keeps_declaration_order() -> None:
+    """Base attributes come first; a redeclaration keeps its place."""
+    assert find_meta_annotation_in_class_attributes(required, Parent) == [
+        "first",
+        "second",
+        "replaced",
+    ]
+    assert find_meta_annotation_in_class_attributes(required, Derived) == [
+        "first",
+        "plain",
+        "second",
+        "last",
+    ]
+
+
+def test_find_in_class_uses_the_declaring_class() -> None:
+    """A subclass cannot change what an inherited annotation means."""
+    assert find_meta_annotation_in_class_attributes(Parent.local, Derived) == [
+        "own"
+    ]
+
+
+def test_find_in_class_accepts_an_alias() -> None:
+    """A PEP 695 alias can be the target."""
+    assert find_meta_annotation_in_class_attributes(Required, Derived) == [
+        "last"
+    ]
+
+
+def test_find_in_class_without_annotations() -> None:
+    """A class without annotations has nothing to report."""
+    assert find_meta_annotation_in_class_attributes(required, Model) == []
+
+
+def test_find_in_class_does_not_run_strings() -> None:
+    """Calls in string annotations are not executed, and text is skipped."""
+
+    class Owner:
+        @staticmethod
+        def boom() -> None:
+            raise AssertionError("function was called")
+
+        call: "Annotated[int, boom()]"  # noqa: UP037
+        text: "just a description"  # noqa: F722
+        marked: "Annotated[int, required]"  # noqa: UP037
+
+    assert find_meta_annotation_in_class_attributes(required, Owner) == [
+        "marked"
+    ]
+
+
+def test_find_in_class_handles_unknown_names_and_classvar() -> None:
+    """Forward references are searched and ``ClassVar`` is not filtered."""
+
+    class Owner:
+        later: Annotated[Undefined, required]  # noqa: F821
+        shared: ClassVar[Annotated[int, required]]
+
+    assert find_meta_annotation_in_class_attributes(required, Owner) == [
+        "later",
+        "shared",
+    ]
+
+
+def test_find_in_class_reports_a_redeclared_attribute_once() -> None:
+    """An attribute marked in both classes is listed one time."""
+
+    class Old:
+        first: Annotated[int, required]
+        second: Annotated[int, required]
+
+    class New(Old):
+        first: Annotated[str, required]
+
+    assert find_meta_annotation_in_class_attributes(required, New) == [
+        "first",
+        "second",
+    ]
