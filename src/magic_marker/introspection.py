@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import sys
 from collections.abc import Iterator, Mapping
 from functools import lru_cache
@@ -389,6 +390,50 @@ def get_metadata(
                 found.append(cls(path))
                 break
     return tuple(found)
+
+
+def has_unbound_names(source: str, owner: type) -> bool:
+    """Check for a name in a string that ``owner`` cannot see.
+
+    Such an annotation could not have been evaluated where it was declared.
+    """
+    sources = [source]
+    while sources:
+        root = _parse(sources.pop().strip())
+        if root is None:
+            continue
+        sources.extend(_type_strings(root))
+        if any(
+            isinstance(node, ast.Name)
+            and node.id not in vars(builtins)
+            and _lookup(node.id, owner)[0] is MISSING
+            for node in ast.walk(root)
+        ):
+            return True
+    return False
+
+
+def _type_strings(root: ast.AST) -> Iterator[str]:
+    """Yield the string constants that stand for types.
+
+    Strings in calls, ``Literal`` values and metadata are only values.
+    """
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                yield node.value
+        elif isinstance(node, ast.Subscript):
+            head = _dotted_name(node.value)
+            if head in _ANNOTATED_NAMES and isinstance(node.slice, ast.Tuple):
+                stack.extend(node.slice.elts[:1])
+            elif head not in _LITERAL_NAMES:
+                stack.append(node.slice)
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            stack.extend(node.elts)
+        elif isinstance(node, ast.BinOp):
+            stack.extend((node.left, node.right))
 
 
 def find_in_mapping(

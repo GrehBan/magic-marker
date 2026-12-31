@@ -11,6 +11,7 @@ from magic_marker import Marker, UnknownMarkerError
 from magic_marker.pydantic import (
     find_fields,
     get_field_annotations,
+    get_field_metadata,
 )
 
 
@@ -141,3 +142,108 @@ def test_rejects_a_plain_class() -> None:
 
     with pytest.raises(TypeError, match="not a pydantic model"):
         find_fields(Plain, Marker("m"))  # type: ignore[arg-type]
+
+
+_HEADER = (
+    "from typing import Annotated, Generic, Optional, TypeVar\n"
+    "from annotated_types import Gt\n"
+    "from pydantic import BaseModel, Field\n"
+    "from magic_marker import Marker\n"
+    "T = TypeVar('T')\n"
+)
+_ANNOTATION = "'Annotated[Leaf, secret]'"
+_MODEL = f"class Base(BaseModel):\n    f: {_ANNOTATION}\n"
+_MIXIN = f"class Base:\n    f: {_ANNOTATION}\n"
+_GENERIC = (
+    f"class Base(BaseModel, Generic[T]):\n    f: {_ANNOTATION}\n    g: T\n"
+)
+_PLAIN_CHILD = "class Child(Base, BaseModel):\n    pass\n"
+_CHILD = "class Child(Base):\n    pass\n"
+
+
+def _two_modules(
+    monkeypatch: pytest.MonkeyPatch, base: str, child: str
+) -> tuple[ModuleType, ModuleType]:
+    """Define ``Base`` and ``Child`` where ``secret`` means other markers."""
+    remote = ModuleType("mixin_base")
+    local = ModuleType("mixin_child")
+    for module, marker, source in (
+        (remote, "base", base),
+        (local, "child", child),
+    ):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        if module is local:
+            vars(local)["Base"] = vars(remote)["Base"]
+        exec(  # noqa: S102
+            f"{_HEADER}secret = Marker('{marker}')\n{source}", vars(module)
+        )
+    return remote, local
+
+
+@pytest.mark.parametrize(
+    ("base", "child"),
+    [
+        (_MODEL, _CHILD),
+        (_MODEL, "Leaf = int\n" + _CHILD),
+        (_MODEL, _CHILD + "Leaf = int\nChild.model_rebuild()\n"),
+        (_GENERIC, "Leaf = int\nclass Child(Base[int]):\n    pass\n"),
+        (_MIXIN, _PLAIN_CHILD),
+        (_MIXIN, "Leaf = int\n" + _PLAIN_CHILD),
+        (
+            f"class Base:\n    f: Optional[{_ANNOTATION}]\n",
+            "Leaf = int\n" + _PLAIN_CHILD,
+        ),
+        ("Leaf = int\n" + _MODEL, "Leaf = str\n" + _CHILD),
+        ("Leaf = int\n" + _MIXIN, "Leaf = str\n" + _PLAIN_CHILD),
+    ],
+    ids=[
+        "model",
+        "child_has_the_name",
+        "child_rebuilds",
+        "generic",
+        "mixin",
+        "mixin_child_has_the_name",
+        "mixin_optional",
+        "model_shadowed",
+        "mixin_shadowed",
+    ],
+)
+def test_inherited_field_means_what_its_declaring_class_says(
+    monkeypatch: pytest.MonkeyPatch, base: str, child: str
+) -> None:
+    """Markers of the subclass module never leak into a base field."""
+    remote, local = _two_modules(monkeypatch, base, child)
+    model = vars(local)["Child"]
+
+    assert "f" in find_fields(model, vars(remote)["secret"])
+    assert find_fields(model, vars(local)["secret"]) == []
+
+
+def test_mixin_field_keeps_its_constraints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Constraints collected by pydantic come along with the base reading."""
+    remote, local = _two_modules(
+        monkeypatch,
+        f"class Base:\n    f: {_ANNOTATION} = Field(gt=0)\n",
+        "Leaf = int\n" + _PLAIN_CHILD,
+    )
+
+    found = get_field_metadata(vars(local)["Child"])["f"]
+
+    assert vars(remote)["secret"] in found
+    assert vars(local)["secret"] not in found
+    assert any(type(item).__name__ == "Gt" for item in found)
+
+
+def test_resolvable_mixin_field_is_left_to_pydantic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marker built inside the string is known to pydantic only."""
+    _, local = _two_modules(
+        monkeypatch,
+        "class Base:\n    f: \"Annotated[int, Marker('inline')]\"\n",
+        _PLAIN_CHILD,
+    )
+
+    assert find_fields(vars(local)["Child"], Marker("inline")) == ["f"]

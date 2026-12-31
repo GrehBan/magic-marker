@@ -45,7 +45,7 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - A dotted metadata name in a string that does not resolve goes to `_marker_paths`, which decides what live attribute access would have built.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
-- It takes as `owner` the class that declared each field, found by `introspection.declarations`.
+- It takes as `owner` the class that declared each field, found by `introspection.declarations`. Pydantic resolves a name missing there with the names of the subclass, so `_as_declared` falls back to the declaring class for such a field.
 - It reads `__pydantic_fields__` through protocols; pydantic is a dev dependency only, used by the tests.
 - The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py`.
 

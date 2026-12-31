@@ -323,8 +323,9 @@ assert find_fields(User, Field.secret) == ["password"]
 
 The module does not import pydantic, so the library still has no runtime
 dependencies. It needs pydantic 2.10 or newer, and Python 3.14 needs 2.12.
-A field that pydantic could not resolve is read with the names of the class that
-declares it. The names follow `model_fields`, so `ClassVar` attributes are not
+A field is read with the names of the class that declares it. If that class could
+not resolve it, it keeps its meaning there, even when the module of a subclass
+has the missing name and pydantic resolved the field with it. The names follow `model_fields`, so `ClassVar` attributes are not
 included. Pydantic evaluates annotations itself, including strings, so the
 promise not to execute them does not cover models.
 

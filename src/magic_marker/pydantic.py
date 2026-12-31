@@ -1,13 +1,25 @@
 """Search the fields of pydantic models, without depending on pydantic."""
 
 from collections.abc import Iterator, Mapping
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    ForwardRef,
+    Literal,
+    Protocol,
+    get_args,
+    get_origin,
+    runtime_checkable,
+)
 
 from magic_marker.introspection import (
     declarations,
     get_metadata,
     has_metadata,
+    has_unbound_names,
 )
+from magic_marker.marker import Marker
 
 
 @runtime_checkable
@@ -25,6 +37,9 @@ class PydanticModel(Protocol):
 @runtime_checkable
 class PydanticField(Protocol):
     """The part of a pydantic field that the search reads."""
+
+    annotation: Any
+    metadata: list[Any]
 
     def rebuild_annotation(self) -> Any:
         """Return the annotation together with its metadata."""
@@ -53,7 +68,8 @@ def find_fields(
     """Find the fields of a pydantic model that carry metadata.
 
     Each annotation is searched with the class that declares the field as the
-    owner, which matters for an annotation that pydantic left unresolved.
+    owner. A field that its declaring class could not resolve keeps the
+    meaning it has there, even if pydantic resolved it for a subclass.
 
     Args:
         cls: Model class whose fields are searched.
@@ -109,4 +125,44 @@ def _fields(
     annotations = get_field_annotations(cls)
     declared = declarations(cls)
     for name, annotation in annotations.items():
-        yield name, annotation, declared.get(name, (None, cls))[1]
+        raw, owner = declared.get(name, (None, cls))
+        if owner is not cls:
+            field: PydanticField = cls.__pydantic_fields__[name]
+            annotation = _as_declared(name, raw, owner, field, annotation)
+        yield name, annotation, owner
+
+
+def _as_declared(
+    name: str,
+    raw: object,
+    owner: type,
+    field: PydanticField,
+    annotation: object,
+) -> object:
+    """Return the annotation of an inherited field as ``owner`` means it.
+
+    Pydantic evaluates a name that ``owner`` lacks with the names of the
+    subclass, which would bring in the metadata of the subclass too.
+    """
+    own = vars(owner).get("__pydantic_fields__", {}).get(name)
+    if own is not None:
+        # ``owner`` is a model, so it knows what it could not resolve.
+        unresolved = any(True for _ in _forward_texts(own.annotation))
+        return own.rebuild_annotation() if unresolved else annotation
+    if not any(has_unbound_names(s, owner) for s in _forward_texts(raw)):
+        return annotation
+    # A mixin outside pydantic: keep the constraints pydantic collected.
+    kept = [m for m in field.metadata if not isinstance(m, Marker)]
+    return Annotated[raw, *kept] if kept else raw
+
+
+def _forward_texts(annotation: object) -> Iterator[str]:
+    """Yield the strings that stand for types in an annotation."""
+    if isinstance(annotation, str):
+        yield annotation
+    elif isinstance(annotation, ForwardRef):
+        yield annotation.__forward_arg__
+    elif (origin := get_origin(annotation)) is not Literal:
+        args = get_args(annotation)
+        for arg in args[:1] if origin is Annotated else args:
+            yield from _forward_texts(arg)
