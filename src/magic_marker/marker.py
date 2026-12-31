@@ -111,16 +111,19 @@ class Marker(metaclass=MarkerMeta):
         """Return a readable representation of the marker."""
         return f"{type(self).__name__}({self.name!r})"
 
-    def exists(self, annotation: object, owner: type) -> bool:
+    def exists(
+        self, annotation: object, owner: type, *, shallow: bool = False
+    ) -> bool:
         """Check whether ``annotation`` contains this marker.
 
-        A shortcut for ``has_metadata(annotation, self, owner)``.
+        A shortcut for ``has_metadata`` with this marker as the target.
         The method takes its name from the paths, so ``marker.exists`` is
         never a child marker.
 
         Args:
             annotation: Annotation object or string to inspect.
             owner: Class whose namespace is used for string name resolution.
+            shallow: Stay out of containers, as in ``has_metadata``.
 
         Returns:
             Whether the marker was found.
@@ -134,4 +137,4 @@ class Marker(metaclass=MarkerMeta):
         # Imported here because ``introspection`` imports this module.
         from magic_marker.introspection import has_metadata
 
-        return has_metadata(annotation, self, owner)
+        return has_metadata(annotation, self, owner, shallow=shallow)

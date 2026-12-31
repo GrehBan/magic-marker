@@ -6,13 +6,21 @@ import ast
 import sys
 from collections.abc import Iterator, Mapping
 from functools import lru_cache
-from types import ModuleType
+from types import ModuleType, UnionType
 from typing import (
     Annotated,
     ClassVar,
+    Final,
     ForwardRef,
     Literal,
+    NamedTuple,
+    NotRequired,
+    Optional,
+    ReadOnly,
+    Required,
     TypeAliasType,
+    TypeVar,
+    Union,
     cast,
     get_args,
     get_origin,
@@ -32,15 +40,291 @@ _LITERAL_NAMES = frozenset(
     {"Literal", "typing.Literal", "typing_extensions.Literal"}
 )
 
+# Forms that wrap a type without containing it. A shallow search passes
+# through them and stops at everything else.
+_WRAPPERS: tuple[object, ...] = (
+    Union,
+    UnionType,
+    Optional,
+    ClassVar,
+    Final,
+    Required,
+    NotRequired,
+    ReadOnly,
+)
+_WRAPPER_NAMES = frozenset(
+    f"{module}{name}"
+    for module in ("", "typing.", "typing_extensions.")
+    for name in (
+        "Union",
+        "Optional",
+        "ClassVar",
+        "Final",
+        "Required",
+        "NotRequired",
+        "ReadOnly",
+    )
+)
+
 
 class AnnotationTooComplexError(ValueError):
     """Raised when a string annotation is too deeply nested to parse."""
 
 
-def has_metadata(  # noqa: C901
-    annotation: object, target: object, owner: type
+class _Hit(NamedTuple):
+    """Something a walk over an annotation came across.
+
+    ``kind`` is ``"meta"`` for a metadata object, ``"literal"`` for a constant
+    written in a string, ``"path"`` for a name that resolves to nothing and
+    may be a marker path, and ``"alias"`` for a PEP 695 alias.
+    """
+
+    kind: str
+    value: object
+
+
+class _Scope:
+    """What a part of an annotation is read with."""
+
+    def __init__(
+        self,
+        bindings: Mapping[object, tuple[object, _Scope]] | None = None,
+        expanding: frozenset[int] = frozenset(),
+        names: Mapping[str, object] | None = None,
+    ) -> None:
+        """Hold type arguments, open aliases and forward reference names."""
+        self.bindings = bindings or {}
+        self.expanding = expanding
+        self.names = names or {}
+
+
+class _Walk:
+    """Visit an annotation from left to right without evaluating strings.
+
+    A shallow walk enters only ``Annotated``, unions, type qualifiers, type
+    aliases and forward references. Otherwise every argument is entered.
+    """
+
+    def __init__(self, owner: type, shallow: bool) -> None:
+        """Read string names as ``owner`` sees them."""
+        self.owner = owner
+        self.shallow = shallow
+        self._stack: list[tuple[object, _Scope]] = []
+        # Holds the visited objects too, so that their ids stay unique.
+        self._seen: dict[tuple[object, int], tuple[object, _Scope]] = {}
+
+    def __call__(self, annotation: object) -> Iterator[_Hit]:
+        """Yield what ``annotation`` contains."""
+        self._push(_Scope(), annotation)
+        while self._stack:
+            item, scope = self._stack.pop()
+            if isinstance(item, _Hit):
+                yield item
+            elif isinstance(item, ast.AST):
+                self._node(item, scope)
+            else:
+                self._object(item, scope)
+
+    def _push(self, scope: _Scope, *items: object) -> None:
+        """Schedule items so that they are visited in the given order."""
+        self._stack.extend((item, scope) for item in reversed(items))
+
+    def _visited(self, key: object, item: object, scope: _Scope) -> bool:
+        """Record an item and report whether it was seen before."""
+        full = (key, id(scope))
+        if full in self._seen:
+            return True
+        self._seen[full] = (item, scope)
+        return False
+
+    def _object(self, current: object, scope: _Scope) -> None:
+        """Visit a live annotation object."""
+        if isinstance(current, type) or self._visited(
+            id(current), current, scope
+        ):
+            return
+        origin = get_origin(current)
+        if origin is Annotated:
+            base, *metadata = get_args(current)
+            self._push(scope, base, *[_Hit("meta", m) for m in metadata])
+        elif origin is not None:
+            self._generic(current, origin, scope)
+        elif isinstance(current, TypeAliasType):
+            self._push(scope, _Hit("alias", current), current.__value__)
+        elif isinstance(current, str):
+            self._source(current, scope)
+        elif isinstance(current, ForwardRef):
+            self._forward_ref(current, scope)
+        elif isinstance(current, TypeVar):
+            if current in scope.bindings:
+                argument, outer = scope.bindings[current]
+                self._push(outer, argument)
+        elif isinstance(current, (list, tuple)) and not self.shallow:
+            self._push(scope, *current)
+
+    def _generic(self, current: object, origin: object, scope: _Scope) -> None:
+        """Visit a subscripted form other than ``Annotated``."""
+        if origin is Literal:
+            return
+        alias = isinstance(origin, TypeAliasType)
+        if not self.shallow:
+            self._push(scope, *get_args(current), *([origin] if alias else []))
+        elif isinstance(origin, TypeAliasType):
+            self._push(scope, _Hit("alias", origin))
+            self._expand(
+                origin,
+                origin.__value__,
+                origin.__type_params__,
+                get_args(current),
+                scope,
+            )
+        elif any(origin is wrapper for wrapper in _WRAPPERS):
+            self._push(scope, *get_args(current))
+
+    def _expand(
+        self,
+        alias: object,
+        body: object,
+        parameters: tuple[object, ...],
+        arguments: tuple[object, ...],
+        scope: _Scope,
+    ) -> None:
+        """Visit a generic alias with its parameters bound to arguments."""
+        if id(alias) in scope.expanding:
+            return
+        bindings = {
+            parameter: (argument, scope)
+            for parameter, argument in zip(parameters, arguments, strict=False)
+        }
+        inner = _Scope(bindings, scope.expanding | {id(alias)}, scope.names)
+        self._push(inner, body)
+
+    def _forward_ref(self, current: ForwardRef, scope: _Scope) -> None:
+        """Visit a forward reference and the objects its text refers to."""
+        extra = getattr(current, "__extra_names__", None)
+        if not isinstance(extra, dict):
+            self._push(scope, current.__forward_arg__)
+            return
+        names = cast("dict[str, object]", extra)
+        inner = _Scope(scope.bindings, scope.expanding, names)
+        extras = () if self.shallow else tuple(names.values())
+        self._push(inner, current.__forward_arg__, *extras)
+
+    def _source(self, source: str, scope: _Scope) -> None:
+        """Visit the syntax tree of a string annotation."""
+        source = source.strip()
+        if self._visited(source, source, scope):
+            return
+        root = _parse(source)
+        if root is not None:
+            self._push(scope, root)
+
+    def _resolve(self, name: str, scope: _Scope) -> tuple[object, bool]:
+        """Resolve a dotted name, forward reference names first."""
+        first, *rest = name.split(".")
+        value = scope.names.get(first, MISSING)
+        if value is MISSING:
+            return _resolve([first, *rest], self.owner)
+        in_module = True
+        for part in rest:
+            value, in_module = _member(value, part)
+        return value, in_module
+
+    def _reference(self, name: str, scope: _Scope) -> None:
+        """Visit the value of a name used in a type position."""
+        value, in_module = self._resolve(name, scope)
+        # Class attribute values are field defaults, not annotations.
+        if value is MISSING or (
+            isinstance(value, (str, list, tuple)) and not in_module
+        ):
+            return
+        self._push(scope, value)
+
+    def _node(self, node: ast.AST, scope: _Scope) -> None:
+        """Visit a node of a string annotation."""
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                self._source(node.value, scope)
+        elif isinstance(node, ast.Subscript):
+            self._subscript(node, scope)
+        elif (name := _dotted_name(node)) is not None:
+            self._reference(name, scope)
+        elif not self.shallow:
+            self._push(scope, *ast.iter_child_nodes(node))
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            self._push(scope, node.left, node.right)
+
+    def _subscript(self, node: ast.Subscript, scope: _Scope) -> None:
+        """Visit ``head[...]``. ``Literal`` values are skipped."""
+        head = _dotted_name(node.value)
+        if head is None:
+            if not self.shallow:
+                self._push(scope, node.value, node.slice)
+            return
+        value = self._resolve(head, scope)[0]
+        unresolved = value is MISSING
+        if value is Literal or (unresolved and head in _LITERAL_NAMES):
+            return
+        annotated = value is Annotated or (
+            unresolved and head in _ANNOTATED_NAMES
+        )
+        arguments = (
+            node.slice.elts
+            if isinstance(node.slice, ast.Tuple)
+            else [node.slice]
+        )
+        if annotated and len(arguments) >= 2:
+            base, *metadata = arguments
+            hits = [self._metadata(item, scope) for item in metadata]
+            self._push(scope, base, *[hit for hit in hits if hit])
+        elif not self.shallow:
+            self._push(scope, node.slice)
+            self._reference(head, scope)
+        else:
+            self._shallow_subscript(head, value, arguments, scope)
+
+    def _shallow_subscript(
+        self,
+        head: str,
+        value: object,
+        arguments: list[ast.expr],
+        scope: _Scope,
+    ) -> None:
+        """Enter a subscript only if its head wraps or stands for a type."""
+        if value is MISSING:
+            if head in _WRAPPER_NAMES:
+                self._push(scope, *arguments)
+        elif any(value is wrapper for wrapper in _WRAPPERS):
+            self._push(scope, *arguments)
+        elif isinstance(value, TypeAliasType):
+            self._push(scope, _Hit("alias", value))
+            self._expand(
+                value,
+                value.__value__,
+                value.__type_params__,
+                tuple(arguments),
+                scope,
+            )
+        elif get_origin(value) is not None:
+            # A generic alias written without the ``type`` statement.
+            parameters = getattr(value, "__parameters__", ())
+            self._expand(value, value, parameters, tuple(arguments), scope)
+
+    def _metadata(self, node: ast.expr, scope: _Scope) -> _Hit | None:
+        """Read one metadata item. Calls and expressions stay opaque."""
+        if isinstance(node, ast.Constant):
+            return _Hit("literal", node.value)
+        name = _dotted_name(node)
+        if name is None:
+            return None
+        value = self._resolve(name, scope)[0]
+        return _Hit("path", name) if value is MISSING else _Hit("meta", value)
+
+
+def has_metadata(
+    annotation: object, target: object, owner: type, *, shallow: bool = False
 ) -> bool:
-    """Find metadata or a PEP 695 alias at any annotation nesting depth.
+    """Find metadata or a PEP 695 alias in an annotation.
 
     Alias targets match by identity, including through specializations.
     Markers match by exact class and path. Other metadata is matched by
@@ -50,6 +334,8 @@ def has_metadata(  # noqa: C901
         annotation: Annotation object or string to inspect.
         target: Metadata or alias to find.
         owner: Class whose namespace is used for string name resolution.
+        shallow: Stay out of containers such as ``list``, ``dict`` and
+            ``Callable``.
 
     Returns:
         Whether the target metadata was found.
@@ -59,52 +345,58 @@ def has_metadata(  # noqa: C901
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    pending: list[object] = [annotation]
-    seen: dict[int, object] = {}
-
-    while pending:
-        current = pending.pop()
-        if isinstance(current, type):
-            continue
-
-        key = id(current)
-        if key in seen:
-            continue
-        seen[key] = current
-
-        origin = get_origin(current)
-        if origin is Annotated:
-            args = get_args(current)
-            for index in range(1, len(args)):
-                if _matches(args[index], target):
-                    return True
-            pending.append(args[0])
-        elif origin is not None:
-            if origin is Literal:
-                continue
-            pending.extend(get_args(current))
-            if isinstance(origin, TypeAliasType):
-                pending.append(origin)
-        elif isinstance(current, (list, tuple)):
-            pending.extend(cast("list[object] | tuple[object, ...]", current))
-        elif isinstance(current, str):
-            if _expand_string(current, target, owner, pending):
-                return True
-        elif isinstance(current, ForwardRef):
-            pending.append(current.__forward_arg__)
-            extra = getattr(current, "__extra_names__", None)
-            if isinstance(extra, dict):
-                pending.extend(cast("dict[str, object]", extra).values())
-        elif isinstance(current, TypeAliasType):
-            if current is target:
-                return True
-            pending.append(current.__value__)
-
+    for kind, value in _Walk(owner, shallow)(annotation):
+        if kind == "meta" and _matches(value, target):
+            return True
+        if kind == "alias" and value is target:
+            return True
+        if kind == "path" and _matches_path(cast("str", value), target, owner):
+            return True
     return False
 
 
+def get_metadata(
+    annotation: object, owner: type, *, shallow: bool = False
+) -> tuple[object, ...]:
+    """Return the ``Annotated`` metadata found in an annotation.
+
+    Objects are returned as they are. For a marker path written in a string,
+    such as ``Field.required``, the marker is built as ``cls(path)``, which is
+    what the live expression does. Constants written in a string are returned,
+    but calls and other expressions there are left out.
+
+    Args:
+        annotation: Annotation object or string to inspect.
+        owner: Class whose namespace is used for string name resolution.
+        shallow: Stay out of containers such as ``list``, ``dict`` and
+            ``Callable``.
+
+    Returns:
+        Metadata from left to right, the inner ``Annotated`` first. Items may
+        repeat.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    found: list[object] = []
+    for kind, value in _Walk(owner, shallow)(annotation):
+        if kind in ("meta", "literal"):
+            found.append(value)
+        elif kind == "path":
+            for cls, path in _marker_paths(cast("str", value), owner):
+                found.append(cls(path))
+                break
+    return tuple(found)
+
+
 def find_in_mapping(
-    annotations: Mapping[str, object], target: object, owner: type
+    annotations: Mapping[str, object],
+    target: object,
+    owner: type,
+    *,
+    shallow: bool = False,
 ) -> list[str]:
     """Find the names in a mapping whose annotations carry metadata.
 
@@ -112,6 +404,7 @@ def find_in_mapping(
         annotations: Annotations by name.
         target: Metadata or alias to find.
         owner: Class whose namespace is used for string name resolution.
+        shallow: Stay out of containers, as in ``has_metadata``.
 
     Returns:
         Matching names in the order of the mapping.
@@ -124,7 +417,7 @@ def find_in_mapping(
     return [
         name
         for name, annotation in annotations.items()
-        if has_metadata(annotation, target, owner)
+        if has_metadata(annotation, target, owner, shallow=shallow)
     ]
 
 
@@ -142,7 +435,9 @@ def declarations(cls: type) -> dict[str, tuple[object, type]]:
     return declared
 
 
-def find_fields(cls: type, target: object) -> list[str]:
+def find_fields(
+    cls: type, target: object, *, shallow: bool = False
+) -> list[str]:
     """Find the annotated attributes of a class that carry metadata.
 
     Inherited annotations are included, and a redeclared attribute is judged
@@ -153,6 +448,7 @@ def find_fields(cls: type, target: object) -> list[str]:
     Args:
         cls: Class whose annotations are searched.
         target: Metadata or alias to find.
+        shallow: Stay out of containers, as in ``has_metadata``.
 
     Returns:
         Attribute names, base class attributes first, in declaration order.
@@ -165,8 +461,34 @@ def find_fields(cls: type, target: object) -> list[str]:
     return [
         name
         for name, (annotation, base) in declarations(cls).items()
-        if has_metadata(annotation, target, base)
+        if has_metadata(annotation, target, base, shallow=shallow)
     ]
+
+
+def get_field_metadata(
+    cls: type, *, shallow: bool = False
+) -> dict[str, tuple[object, ...]]:
+    """Return the metadata of every annotated attribute of a class.
+
+    One pass over the class answers questions about any number of targets.
+    Attributes are chosen and read as ``find_fields`` does it.
+
+    Args:
+        cls: Class whose annotations are read.
+        shallow: Stay out of containers, as in ``has_metadata``.
+
+    Returns:
+        Metadata by attribute name, empty for an attribute without any.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    return {
+        name: get_metadata(annotation, base, shallow=shallow)
+        for name, (annotation, base) in declarations(cls).items()
+    }
 
 
 def is_classvar(annotation: object, owner: type) -> bool:
@@ -205,28 +527,13 @@ def _matches(item: object, target: object) -> bool:
     )
 
 
-def _expand_string(
-    source: str, target: object, owner: type, pending: list[object]
-) -> bool:
-    """Search an unresolved string annotation for target metadata."""
-    for name, value, metadata in _iter_refs(source, owner):
-        if metadata:
-            if value is MISSING:
-                if _matches_path(name, target, owner):
-                    return True
-            elif _matches(value, target):
-                return True
-        elif value is not MISSING:
-            # Class attribute values are field defaults, not annotations.
-            if isinstance(value, (str, list, tuple)):
-                if not _resolve(name.split("."), owner)[1]:
-                    continue
-            pending.append(value)
-    return False
+def _marker_paths(
+    name: str, owner: type
+) -> Iterator[tuple[type[Marker], str]]:
+    """Read a dotted name as marker attribute access, creating nothing.
 
-
-def _matches_path(name: str, target: object, owner: type) -> bool:
-    """Match a dotted marker path without creating any marker.
+    Yields:
+        The class and path of each marker that the name could stand for.
 
     Raises:
         UnknownMarkerError: The path is not declared by its marker class.
@@ -251,6 +558,16 @@ def _matches_path(name: str, target: object, owner: type) -> bool:
             continue
         path = ".".join([*prefix, *tail])
         cls._check_path(path)
+        yield cls, path
+
+
+def _matches_path(name: str, target: object, owner: type) -> bool:
+    """Match a dotted marker path without creating any marker.
+
+    Raises:
+        UnknownMarkerError: The path is not declared by its marker class.
+    """
+    for cls, path in _marker_paths(name, owner):
         if isinstance(target, Marker) and type(target) is cls:
             if path == target.name:
                 return True
@@ -278,76 +595,6 @@ def _is_child_path(
         if part.startswith("_") or any(part in n for n in namespaces):
             return False
     return True
-
-
-def _iter_refs(  # noqa: C901
-    annotation: str, owner: type
-) -> Iterator[tuple[str, object, bool]]:
-    """Yield (name, resolved value or MISSING, is_metadata) without eval.
-
-    Only direct named metadata of ``Annotated`` is reported as metadata.
-    Calls, strings and arbitrary expressions there are opaque, and ``Literal``
-    values are skipped.
-    """
-    sources = [annotation]
-    seen: set[str] = set()
-    while sources:
-        source = sources.pop().strip()
-        if source in seen:
-            continue
-        seen.add(source)
-        root = _parse(source)
-        if root is None:
-            continue
-
-        stack: list[ast.AST | tuple[str, object]] = [root]
-        while stack:
-            node = stack.pop()
-            if isinstance(node, tuple):
-                yield node[0], node[1], False
-                continue
-            if isinstance(node, ast.Constant):
-                if isinstance(node.value, str):
-                    sources.append(node.value)
-                continue
-            if not isinstance(node, ast.Subscript):
-                name = _dotted_name(node)
-                if name is None:
-                    stack.extend(ast.iter_child_nodes(node))
-                else:
-                    yield name, _resolve(name.split("."), owner)[0], False
-                continue
-
-            head = _dotted_name(node.value)
-            if head is None:
-                stack.extend((node.value, node.slice))
-                continue
-
-            value = _resolve(head.split("."), owner)[0]
-            if value is Literal or (
-                value is MISSING and head in _LITERAL_NAMES
-            ):
-                continue
-
-            is_annotated = value is Annotated or (
-                value is MISSING and head in _ANNOTATED_NAMES
-            )
-            if (
-                is_annotated
-                and isinstance(node.slice, ast.Tuple)
-                and len(node.slice.elts) >= 2
-            ):
-                base, *metadata = node.slice.elts
-                for item in metadata:
-                    name = _dotted_name(item)
-                    if name is not None:
-                        resolved = _resolve(name.split("."), owner)[0]
-                        yield name, resolved, True
-                stack.append(base)
-            else:
-                # Preserve argument-before-head order without resolving twice.
-                stack.append((head, value))
-                stack.append(node.slice)
 
 
 @lru_cache(maxsize=512)

@@ -1,9 +1,13 @@
 """Search the fields of pydantic models, without depending on pydantic."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
-from magic_marker.introspection import declarations, has_metadata
+from magic_marker.introspection import (
+    declarations,
+    get_metadata,
+    has_metadata,
+)
 
 
 @runtime_checkable
@@ -43,7 +47,9 @@ def get_field_annotations(
     return {name: field.rebuild_annotation() for name, field in fields.items()}
 
 
-def find_fields(cls: type[PydanticModel], target: object) -> list[str]:
+def find_fields(
+    cls: type[PydanticModel], target: object, *, shallow: bool = False
+) -> list[str]:
     """Find the fields of a pydantic model that carry metadata.
 
     Each annotation is searched with the class that declares the field as the
@@ -52,6 +58,7 @@ def find_fields(cls: type[PydanticModel], target: object) -> list[str]:
     Args:
         cls: Model class whose fields are searched.
         target: Metadata or alias to find.
+        shallow: Stay out of containers, as in ``has_metadata``.
 
     Returns:
         Field names in the order of ``model_fields``.
@@ -62,10 +69,44 @@ def find_fields(cls: type[PydanticModel], target: object) -> list[str]:
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    annotations = get_field_annotations(cls)
-    declared = declarations(cls)
     return [
         name
-        for name, annotation in annotations.items()
-        if has_metadata(annotation, target, declared.get(name, (None, cls))[1])
+        for name, annotation, owner in _fields(cls)
+        if has_metadata(annotation, target, owner, shallow=shallow)
     ]
+
+
+def get_field_metadata(
+    cls: type[PydanticModel], *, shallow: bool = False
+) -> dict[str, tuple[object, ...]]:
+    """Return the metadata of every field of a pydantic model.
+
+    It includes the constraints that pydantic itself puts in ``Annotated``.
+
+    Args:
+        cls: Model class whose fields are read.
+        shallow: Stay out of containers, as in ``has_metadata``.
+
+    Returns:
+        Metadata by field name, as ``get_metadata`` returns it.
+
+    Raises:
+        TypeError: ``cls`` is not a pydantic model.
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    return {
+        name: get_metadata(annotation, owner, shallow=shallow)
+        for name, annotation, owner in _fields(cls)
+    }
+
+
+def _fields(
+    cls: type[PydanticModel],
+) -> Iterator[tuple[str, object, type]]:
+    """Yield each field with its annotation and the class declaring it."""
+    annotations = get_field_annotations(cls)
+    declared = declarations(cls)
+    for name, annotation in annotations.items():
+        yield name, annotation, declared.get(name, (None, cls))[1]

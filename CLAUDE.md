@@ -28,7 +28,7 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pyte
 
 ## API naming
 
-A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Adapters for a kind of class are submodules that expose the same `find_fields` and `get_field_annotations`.
+A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Extraction is `get_metadata(annotation, owner)` and `get_field_metadata(cls)`. Every search and extraction takes `shallow`. Adapters for a kind of class are submodules that expose the same `find_fields`, `get_field_metadata` and `get_field_annotations`.
 
 ## Architecture
 
@@ -41,8 +41,8 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 
 **`introspection.py`: two paths that meet.**
 - `find_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and searches the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
-- `has_metadata` walks live annotation objects with an explicit work list.
-- For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
+- `_Walk` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike, yielding `_Hit`s. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments.
+- A dotted metadata name in a string that does not resolve goes to `_marker_paths`, which decides what live attribute access would have built.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
 - It takes as `owner` the class that declared each field, found by `introspection.declarations`.
@@ -59,7 +59,7 @@ Inspecting a string annotation has no side effects. Keep these when changing `in
 - Never `eval` annotation strings or use `typing.get_type_hints()`. Parse with `ast.parse(mode="eval")`.
 - Resolve names only through `vars()` of classes and modules, never `getattr`. This avoids running descriptors, and on markers it would invent child markers.
 - Compare metadata by identity, or by exact class and `name` for markers. Never call `==` on arbitrary metadata.
-- Never create a marker while matching; compare names instead. The instance attributes of a marker that does not exist yet come from `__static_attributes__`, never from the search target.
+- Never create a marker while matching; compare names instead. Only `get_metadata` builds `cls(path)`, because it has to return an object. The instance attributes of a marker that does not exist yet come from `__static_attributes__`, never from the search target.
 - Cache only parsed ASTs, never owners, resolved values or match results.
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.

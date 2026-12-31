@@ -64,6 +64,8 @@ The rest of the package:
 
 | Name | Purpose |
 | --- | --- |
+| `get_metadata(annotation, owner)` | The metadata of one annotation |
+| `get_field_metadata(cls)` | The metadata of every attribute |
 | `Marker` | Base class for markers |
 | `marker.exists(annotation, owner)` | Short form of `has_metadata` |
 | `is_classvar(annotation, owner)` | Check whether it is a `ClassVar` |
@@ -329,6 +331,79 @@ promise not to execute them does not cover models.
 `magic_marker.dataclasses` and `magic_marker.pydantic` also provide
 `get_field_annotations(cls)`, the mapping of field names to annotations.
 
+## Shallow search
+
+By default a search looks at any depth, so a marker on the items of a list
+counts for the whole attribute. With `shallow=True` it looks only through
+`Annotated`, unions, type qualifiers such as `ClassVar` and `Final`, type
+aliases, forward references and strings. It stays out of `list`, `dict`,
+`Callable` and other containers.
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker, find_fields
+
+
+class Field(Marker, paths=("secret",)):
+    pass
+
+
+class User:
+    password: Annotated[str, Field.secret] | None
+    old_passwords: list[Annotated[str, Field.secret]]
+
+
+assert find_fields(User, Field.secret) == ["password", "old_passwords"]
+assert find_fields(User, Field.secret, shallow=True) == ["password"]
+```
+
+Every search takes `shallow`, including `marker.exists` and the `find_fields`
+of the submodules.
+
+## Reading metadata
+
+To ask about several markers, read the metadata once instead of searching once
+for each of them:
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker, get_field_metadata
+
+
+class Field(Marker, paths=("key", "secret", "indexed")):
+    pass
+
+
+class User:
+    id: Annotated[int, Field.key, Field.indexed]
+    password: "Annotated[str, Field.secret]"
+    name: str
+
+
+metadata = get_field_metadata(User)
+
+assert metadata == {
+    "id": (Field.key, Field.indexed),
+    "password": (Field.secret,),
+    "name": (),
+}
+assert [n for n, found in metadata.items() if Field.indexed in found] == ["id"]
+```
+
+`get_metadata(annotation, owner)` does the same for one annotation, and the
+submodules have their own `get_field_metadata`. Both take `shallow`.
+
+- Objects are returned as they are, so extra attributes of a marker are kept.
+  `in` compares them too, while a search compares only the class and path.
+- A marker path written in a string is built as `cls(path)`, as the live
+  expression would do. This calls the `__init__` of the marker class. A search
+  never does.
+- A string keeps names and constants. Calls and other expressions in it, such
+  as `Gt(0)`, are left out.
+- Items come from left to right, the inner `Annotated` first, and may repeat.
+
 ## Detecting `ClassVar`
 
 ```python
@@ -352,8 +427,8 @@ is not imported at runtime and the annotations were read with the
 
 ## Reading annotations
 
-`has_metadata` and `find_in_mapping` inspect annotations that you pass to
-them; `find_fields` reads them for you. Python runs unquoted annotations, so a
+`has_metadata`, `find_in_mapping` and `get_metadata` inspect annotations that
+you pass to them; `find_fields` and `get_field_metadata` read them for you. Python runs unquoted annotations, so a
 call such as `value: load()` is executed: on Python 3.13 when the class is
 defined, and on 3.14 or newer when the annotations are read, in every format of
 `annotationlib.get_annotations`. To keep annotations from being executed, quote
