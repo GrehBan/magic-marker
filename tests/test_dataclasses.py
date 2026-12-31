@@ -94,6 +94,20 @@ def test_does_not_run_strings_and_accepts_unknown_names() -> None:
             raise AssertionError("function was called")
 
         call: "Annotated[int, boom()]"  # noqa: UP037
+        later: "Annotated[Undefined, secret]"  # type: ignore[name-defined]  # noqa: F821
+
+    assert find_fields(Owner, secret) == ["later"]
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 14),
+    reason="unquoted unknown names need Python 3.14",
+)
+def test_searches_an_unquoted_unknown_name() -> None:
+    """The field type of an unknown name is a forward reference."""
+
+    @dataclass
+    class Owner:
         later: Annotated[Undefined, secret]  # type: ignore[name-defined]  # noqa: F821
 
     assert find_fields(Owner, secret) == ["later"]

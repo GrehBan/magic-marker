@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`magic-marker` finds metadata in annotations without evaluating annotation strings. It requires Python 3.14+ and uses `uv`; the development environment runs 3.15.
+`magic-marker` finds metadata in annotations without evaluating annotation strings. It requires Python 3.13+ and uses `uv`; the development environment runs 3.15.
 
 ## Commands
 
@@ -16,15 +16,15 @@ uv run pip-audit
 uv run pytest
 uv run pytest tests/test_marker.py::test_equality_uses_class_and_name   # one test
 uv run pytest --cov                                                     # 90% branch floor
-uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pytest      # minimum Python
+uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pytest      # minimum Python
 ```
 
-- Keep the code valid on 3.14: no `sentinel` builtin or other 3.15 additions.
+- Keep the code valid on 3.13: no `sentinel` builtin, and `annotationlib` only behind the version check in `_compat.py`. Tests that need lazy annotations are skipped below 3.14.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
-- `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
+- `import-linter` enforces that `introspection` may import `marker`, `_compat` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
 
-- `.github/workflows/ci.yml` runs these checks on Python 3.14 and 3.15. Change it together with this list; actions are pinned by commit SHA.
+- `.github/workflows/ci.yml` runs these checks on Python 3.13, 3.14 and 3.15. Change it together with this list; actions are pinned by commit SHA.
 
 ## API naming
 
@@ -40,7 +40,7 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
 **`introspection.py`: two paths that meet.**
-- `find_fields` reads each class of the MRO with `Format.FORWARDREF` and searches the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
+- `find_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and searches the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
 - `has_metadata` walks live annotation objects with an explicit work list.
 - For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
 
@@ -64,7 +64,7 @@ Inspecting a string annotation has no side effects. Keep these when changing `in
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.
 - Do not traverse `Literal` arguments. Calls, strings and arbitrary expressions in `Annotated` metadata positions stay opaque.
-- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations, which only `find_fields` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
+- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations (on 3.13 they already ran when the class was defined), which only `find_fields` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
 
 ## Style
 

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Typed marker and non-evaluating annotation introspection utilities"
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.14"
+requires-python = ">=3.13"
 dependencies = []
 
 [dependency-groups]
@@ -25,7 +25,7 @@ build-backend = "hatchling.build"
 [tool.ruff]
 line-length = 79
 src = ["src", "tests"]
-target-version = "py314"
+target-version = "py313"
 exclude = [
     ".git",
     "build",
@@ -107,13 +107,13 @@ type = "layers"
 layers = [
     "magic_marker.dataclasses | magic_marker.pydantic",
     "magic_marker.introspection",
-    "magic_marker.marker | magic_marker._sentinel",
+    "magic_marker.marker | magic_marker._compat | magic_marker._sentinel",
 ]
 # ``Marker.exists`` imports the search inside the method.
 ignored_imports = ["magic_marker.marker -> magic_marker.introspection"]
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.13"
 mypy_path = "src"
 show_error_codes = true
 show_error_context = true

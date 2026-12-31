@@ -4,11 +4,6 @@ from __future__ import annotations
 
 import ast
 import sys
-from annotationlib import (
-    Format,
-    get_annotate_from_class_namespace,
-    get_annotations,
-)
 from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from types import ModuleType
@@ -23,6 +18,7 @@ from typing import (
     get_origin,
 )
 
+from magic_marker._compat import class_annotations, has_lazy_annotations
 from magic_marker._sentinel import MISSING
 from magic_marker.marker import Marker
 
@@ -140,7 +136,7 @@ def declarations(cls: type) -> dict[str, tuple[object, type]]:
     # A subclass replaces the entry of its base and keeps the position.
     declared: dict[str, tuple[object, type]] = {}
     for base in reversed(cls.__mro__):
-        annotations = get_annotations(base, format=Format.FORWARDREF)
+        annotations = class_annotations(base)
         for name, annotation in annotations.items():
             declared[name] = (annotation, base)
     return declared
@@ -423,7 +419,7 @@ def _lookup(name: str, owner: type) -> tuple[object, bool]:
             return value, False
         if cls is not owner and not (
             "__annotations__" in namespace
-            or get_annotate_from_class_namespace(namespace) is not None
+            or has_lazy_annotations(dict(namespace))
         ):
             continue
         module = sys.modules.get(cls.__module__)

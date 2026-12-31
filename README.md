@@ -6,7 +6,7 @@ annotations are still text or refer to types that do not exist yet.
 
 ## Requirements
 
-- Python 3.14 or newer
+- Python 3.13 or newer
 - No runtime dependencies
 
 ## Installation
@@ -320,7 +320,7 @@ assert find_fields(User, Field.secret) == ["password"]
 ```
 
 The module does not import pydantic, so the library still has no runtime
-dependencies. Use pydantic 2.12 or newer, the first to support Python 3.14.
+dependencies. It needs pydantic 2.10 or newer, and Python 3.14 needs 2.12.
 A field that pydantic could not resolve is read with the names of the class that
 declares it. The names follow `model_fields`, so `ClassVar` attributes are not
 included. Pydantic evaluates annotations itself, including strings, so the
@@ -347,36 +347,38 @@ assert is_classvar(Settings.__annotations__["retries"], Settings)
 ```
 
 A `ForwardRef` is read like a string, so `ClassVar` is also recognized when it
-is not imported at runtime and the annotations were read with
-`Format.FORWARDREF`.
+is not imported at runtime and the annotations were read with the
+`Format.FORWARDREF` of Python 3.14.
 
 ## Reading annotations
 
 `has_metadata` and `find_in_mapping` inspect annotations that you pass to
-them; `find_fields` reads them for you. Python runs unquoted annotations when
-you read them, so a call such as `value: load()` is executed
-by `cls.__annotations__` and by `annotationlib.get_annotations` in every
-format. To read annotations without executing them, quote them or use
-`from __future__ import annotations`.
+them; `find_fields` reads them for you. Python runs unquoted annotations, so a
+call such as `value: load()` is executed: on Python 3.13 when the class is
+defined, and on 3.14 or newer when the annotations are read, in every format of
+`annotationlib.get_annotations`. To keep annotations from being executed, quote
+them or use `from __future__ import annotations`.
 
-For names that do not exist yet, use the forward-reference format:
+A name that does not exist yet has to be quoted on Python 3.13:
 
 ```python
-from annotationlib import Format, get_annotations
 from typing import Annotated
 
-from magic_marker import Marker, has_metadata
+from magic_marker import Marker, find_fields
 
 required = Marker("required")
 
 
 class Node:
-    parent: Annotated[Tree, required]  # ``Tree`` is not defined
+    parent: "Annotated[Tree, required]"  # ``Tree`` is not defined
 
 
-annotations = get_annotations(Node, format=Format.FORWARDREF)
-assert has_metadata(annotations["parent"], required, Node)
+assert find_fields(Node, required) == ["parent"]
 ```
+
+On Python 3.14 the quotes are optional: read such annotations with
+`get_annotations(Node, format=Format.FORWARDREF)` from `annotationlib`, or use
+`find_fields`, which does that for you.
 
 ## How strings are resolved
 
@@ -429,5 +431,5 @@ Check the minimum supported Python without touching the development
 environment:
 
 ```bash
-uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pytest
+uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pytest
 ```

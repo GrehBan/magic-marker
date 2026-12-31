@@ -1,5 +1,7 @@
 """Search the fields of dataclasses."""
 
+from __future__ import annotations
+
 from dataclasses import Field, fields
 from typing import TYPE_CHECKING, Any
 

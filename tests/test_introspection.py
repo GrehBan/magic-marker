@@ -1,7 +1,6 @@
 """Tests for annotation inspection."""
 
 import sys
-from annotationlib import Format, get_annotations
 from types import ModuleType
 from typing import Annotated, ClassVar, ForwardRef, Literal
 
@@ -15,6 +14,11 @@ from magic_marker import (
     find_in_mapping,
     has_metadata,
     is_classvar,
+)
+
+needs_lazy_annotations = pytest.mark.skipif(
+    sys.version_info < (3, 14),
+    reason="unquoted unknown names need Python 3.14",
 )
 
 
@@ -104,8 +108,10 @@ def test_unimported_marker_class_is_not_found() -> None:
     assert not found("Annotated[int, Local.a]", Local.a)
 
 
+@needs_lazy_annotations
 def test_searches_forward_references_from_annotationlib() -> None:
     """Annotations with unknown names can still be searched."""
+    from annotationlib import Format, get_annotations
 
     class Record:
         value: Annotated[Undefined, required]  # noqa: F821
@@ -357,8 +363,11 @@ def test_is_not_classvar(annotation: object) -> None:
     assert not is_classvar(annotation, Model)
 
 
+@needs_lazy_annotations
 def test_is_classvar_without_runtime_import() -> None:
     """``ClassVar`` missing at runtime arrives as a forward reference."""
+    from annotationlib import Format, get_annotations
+
     namespace: dict[str, object] = {"__name__": __name__}
     exec("class Record:\n    value: ClassVar[int]\n", namespace)
     record = namespace["Record"]
@@ -439,13 +448,23 @@ def test_find_fields_handles_unknown_names_and_classvar() -> None:
     """Forward references are searched and ``ClassVar`` is not filtered."""
 
     class Owner:
-        later: Annotated[Undefined, required]  # noqa: F821
+        later: "Annotated[Undefined, required]"  # noqa: F821
         shared: ClassVar[Annotated[int, required]]
 
     assert find_fields(Owner, required) == [
         "later",
         "shared",
     ]
+
+
+@needs_lazy_annotations
+def test_find_fields_reads_an_unquoted_unknown_name() -> None:
+    """Python 3.14 hands an unknown name over as a forward reference."""
+
+    class Owner:
+        later: Annotated[Undefined, required]  # noqa: F821
+
+    assert find_fields(Owner, required) == ["later"]
 
 
 def test_find_fields_reports_a_redeclared_attribute_once() -> None:
