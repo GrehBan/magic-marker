@@ -1,0 +1,118 @@
+[project]
+name = "magic-marker"
+version = "0.1.0"
+description = "Typed marker and non-evaluating annotation introspection utilities"
+readme = "README.md"
+requires-python = ">=3.15"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.18",
+    "mypy>=2.5.0",
+    "pip-audit>=2.10.1",
+    "ruff>=0.17.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 79
+src = ["src", "tests"]
+target-version = "py315"
+exclude = [
+    ".git",
+    "build",
+    "dist",
+    "venv",
+    ".venv",
+    "docs",
+    "dev",
+    "scripts",
+    "*.egg-info",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "auto"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "F",   # pyflakes
+    "C4",  # flake8-comprehensions
+    "C90", # mccabe complexity
+    "Q",   # flake8-quotes
+    "RET", # flake8-return
+    "I",   # isort
+    "UP",  # pyupgrade
+    "T10", # flake8-debugger
+    "D",   # pydocstyle
+]
+ignore = [
+    "UP040",
+    "UP046"
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["magic_marker"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/magic_marker"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/typed_exceptions",
+    "pyproject.toml",
+    "README.md",
+    ".python-version",
+    "uv.lock",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = ["--import-mode=importlib"]
+
+[tool.coverage.run]
+branch = true
+source = ["magic_marker"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+
+[tool.importlinter]
+root_packages = ["magic_marker"]
+
+[tool.mypy]
+python_version = "3.15"
+mypy_path = "src"
+show_error_codes = true
+show_error_context = true
+pretty = true
+ignore_missing_imports = false
+warn_unused_configs = true
+disallow_subclassing_any = true
+disallow_any_generics = true
+disallow_untyped_calls = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_return_any = true
+follow_imports_for_stubs = true
+namespace_packages = true
+show_absolute_path = true
