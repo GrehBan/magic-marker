@@ -2,17 +2,22 @@
 
 from magic_marker.introspection import (
     AnnotationTooComplexError,
-    find_meta_annotation_in_class_attributes,
+    find_fields,
+    find_in_mapping,
+    has_metadata,
     is_classvar,
-    meta_annotation_exists,
 )
 from magic_marker.marker import Marker, UnknownMarkerError
 
 __all__ = [
-    "AnnotationTooComplexError",
+    # Markers
     "Marker",
-    "UnknownMarkerError",
-    "find_meta_annotation_in_class_attributes",
+    # Search: one annotation, a mapping of them, a class
+    "has_metadata",
+    "find_in_mapping",
+    "find_fields",
     "is_classvar",
-    "meta_annotation_exists",
+    # Errors
+    "UnknownMarkerError",
+    "AnnotationTooComplexError",
 ]

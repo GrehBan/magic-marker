@@ -9,7 +9,7 @@ import pytest
 
 from magic_marker import Marker, UnknownMarkerError
 from magic_marker.dataclasses import (
-    find_meta_annotation_in_dataclass_attributes,
+    find_fields,
     get_field_annotations,
 )
 
@@ -47,7 +47,7 @@ class User(Account):
 
 def test_finds_marked_fields_in_field_order() -> None:
     """Inherited, nested and stringized fields are found."""
-    assert find_meta_annotation_in_dataclass_attributes(secret, User) == [
+    assert find_fields(User, secret) == [
         "token",
         "optional",
         "items",
@@ -57,9 +57,7 @@ def test_finds_marked_fields_in_field_order() -> None:
 
 def test_finds_an_alias() -> None:
     """A PEP 695 alias can be the target."""
-    assert find_meta_annotation_in_dataclass_attributes(Secret, User) == [
-        "alias"
-    ]
+    assert find_fields(User, Secret) == ["alias"]
 
 
 def test_field_annotations_exclude_pseudo_fields() -> None:
@@ -83,9 +81,7 @@ def test_slots_dataclass() -> None:
     class Slotted:
         value: "Annotated[int, secret]"  # noqa: UP037
 
-    assert find_meta_annotation_in_dataclass_attributes(secret, Slotted) == [
-        "value"
-    ]
+    assert find_fields(Slotted, secret) == ["value"]
 
 
 def test_does_not_run_strings_and_accepts_unknown_names() -> None:
@@ -100,9 +96,7 @@ def test_does_not_run_strings_and_accepts_unknown_names() -> None:
         call: "Annotated[int, boom()]"  # noqa: UP037
         later: Annotated[Undefined, secret]  # type: ignore[name-defined]  # noqa: F821
 
-    assert find_meta_annotation_in_dataclass_attributes(secret, Owner) == [
-        "later"
-    ]
+    assert find_fields(Owner, secret) == ["later"]
 
 
 def test_inherited_string_is_read_with_the_declaring_class(
@@ -127,9 +121,7 @@ def test_inherited_string_is_read_with_the_declaring_class(
     class Local(module.Remote):  # type: ignore[name-defined, misc]
         local = "not a marker"
 
-    assert find_meta_annotation_in_dataclass_attributes(secret, Local) == [
-        "value"
-    ]
+    assert find_fields(Local, secret) == ["value"]
 
 
 def test_misspelled_path_in_a_string_raises() -> None:
@@ -140,7 +132,7 @@ def test_misspelled_path_in_a_string_raises() -> None:
         value: "Annotated[int, Body.sceret]"  # noqa: UP037
 
     with pytest.raises(UnknownMarkerError):
-        find_meta_annotation_in_dataclass_attributes(secret, Model)
+        find_fields(Model, secret)
 
 
 def test_rejects_a_plain_class() -> None:
@@ -150,7 +142,7 @@ def test_rejects_a_plain_class() -> None:
         value: Annotated[int, secret]
 
     with pytest.raises(TypeError):
-        find_meta_annotation_in_dataclass_attributes(
-            secret,
+        find_fields(
             Plain,  # type: ignore[arg-type]
+            secret,
         )

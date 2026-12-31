@@ -41,8 +41,8 @@ class AnnotationTooComplexError(ValueError):
     """Raised when a string annotation is too deeply nested to parse."""
 
 
-def meta_annotation_exists(  # noqa: C901
-    annotation: object, meta_annotation: object, owner: type
+def has_metadata(  # noqa: C901
+    annotation: object, target: object, owner: type
 ) -> bool:
     """Find metadata or a PEP 695 alias at any annotation nesting depth.
 
@@ -52,7 +52,7 @@ def meta_annotation_exists(  # noqa: C901
 
     Args:
         annotation: Annotation object or string to inspect.
-        meta_annotation: Metadata or alias to find.
+        target: Metadata or alias to find.
         owner: Class whose namespace is used for string name resolution.
 
     Returns:
@@ -80,7 +80,7 @@ def meta_annotation_exists(  # noqa: C901
         if origin is Annotated:
             args = get_args(current)
             for index in range(1, len(args)):
-                if _matches(args[index], meta_annotation):
+                if _matches(args[index], target):
                     return True
             pending.append(args[0])
         elif origin is not None:
@@ -92,7 +92,7 @@ def meta_annotation_exists(  # noqa: C901
         elif isinstance(current, (list, tuple)):
             pending.extend(cast("list[object] | tuple[object, ...]", current))
         elif isinstance(current, str):
-            if _expand_string(current, meta_annotation, owner, pending):
+            if _expand_string(current, target, owner, pending):
                 return True
         elif isinstance(current, ForwardRef):
             pending.append(current.__forward_arg__)
@@ -100,23 +100,21 @@ def meta_annotation_exists(  # noqa: C901
             if isinstance(extra, dict):
                 pending.extend(cast("dict[str, object]", extra).values())
         elif isinstance(current, TypeAliasType):
-            if current is meta_annotation:
+            if current is target:
                 return True
             pending.append(current.__value__)
 
     return False
 
 
-def find_meta_annotation_in_mapping(
-    meta_annotation: object,
-    mapping: Mapping[str, object],
-    owner: type,
+def find_in_mapping(
+    annotations: Mapping[str, object], target: object, owner: type
 ) -> list[str]:
-    """Find the names whose annotations carry metadata.
+    """Find the names in a mapping whose annotations carry metadata.
 
     Args:
-        meta_annotation: Metadata or alias to find.
-        mapping: Annotations by name.
+        annotations: Annotations by name.
+        target: Metadata or alias to find.
         owner: Class whose namespace is used for string name resolution.
 
     Returns:
@@ -127,19 +125,14 @@ def find_meta_annotation_in_mapping(
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    matches: dict[str, bool] = {}
-
-    for name, annotation in mapping.items():
-        matches[name] = meta_annotation_exists(
-            annotation, meta_annotation, owner
-        )
-
-    return [name for name, matched in matches.items() if matched]
+    return [
+        name
+        for name, annotation in annotations.items()
+        if has_metadata(annotation, target, owner)
+    ]
 
 
-def find_meta_annotation_in_class_attributes(
-    meta_annotation: object, owner: type
-) -> list[str]:
+def find_fields(cls: type, target: object) -> list[str]:
     """Find the annotated attributes of a class that carry metadata.
 
     Inherited annotations are included, and a redeclared attribute is judged
@@ -148,8 +141,8 @@ def find_meta_annotation_in_class_attributes(
     reading unquoted annotations runs their code.
 
     Args:
-        meta_annotation: Metadata or alias to find.
-        owner: Class whose annotations are searched.
+        cls: Class whose annotations are searched.
+        target: Metadata or alias to find.
 
     Returns:
         Attribute names, base class attributes first, in declaration order.
@@ -161,11 +154,9 @@ def find_meta_annotation_in_class_attributes(
     """
     # A subclass overwrites the answer of its base and keeps the position.
     matches: dict[str, bool] = {}
-    for cls in reversed(owner.__mro__):
-        annotations = get_annotations(cls, format=Format.FORWARDREF)
-        found = find_meta_annotation_in_mapping(
-            meta_annotation, annotations, cls
-        )
+    for base in reversed(cls.__mro__):
+        annotations = get_annotations(base, format=Format.FORWARDREF)
+        found = find_in_mapping(annotations, target, base)
         matches.update({name: name in found for name in annotations})
     return [name for name, matched in matches.items() if matched]
 

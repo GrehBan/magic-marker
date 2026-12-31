@@ -3,7 +3,7 @@
 from dataclasses import Field, fields
 from typing import TYPE_CHECKING, Any
 
-from magic_marker.introspection import meta_annotation_exists
+from magic_marker.introspection import has_metadata
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
@@ -16,9 +16,7 @@ def get_field_annotations(
     return {field.name: field.type for field in fields(cls)}
 
 
-def find_meta_annotation_in_dataclass_attributes(
-    meta_annotation: object, owner: type[DataclassInstance]
-) -> list[str]:
+def find_fields(cls: type[DataclassInstance], target: object) -> list[str]:
     """Find the fields of a dataclass that carry metadata.
 
     ``ClassVar`` and ``InitVar`` attributes are not fields. Each annotation
@@ -26,24 +24,22 @@ def find_meta_annotation_in_dataclass_attributes(
     annotations are not evaluated.
 
     Args:
-        meta_annotation: Metadata or alias to find.
-        owner: Dataclass whose fields are searched.
+        cls: Dataclass whose fields are searched.
+        target: Metadata or alias to find.
 
     Returns:
         Field names in the order of ``dataclasses.fields``.
 
     Raises:
-        TypeError: ``owner`` is not a dataclass.
+        TypeError: ``cls`` is not a dataclass.
         AnnotationTooComplexError: A string annotation is nested too deeply.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
     return [
         field.name
-        for field in fields(owner)
-        if meta_annotation_exists(
-            field.type, meta_annotation, _declaring_class(owner, field)
-        )
+        for field in fields(cls)
+        if has_metadata(field.type, target, _declaring_class(cls, field))
     ]
 
 

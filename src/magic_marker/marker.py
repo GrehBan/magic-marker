@@ -108,7 +108,7 @@ class Marker(metaclass=MarkerMeta):
     def exists(self, annotation: object, owner: type) -> bool:
         """Check whether ``annotation`` contains this marker.
 
-        A shortcut for ``meta_annotation_exists(annotation, self, owner)``.
+        A shortcut for ``has_metadata(annotation, self, owner)``.
         The method takes its name from the paths, so ``marker.exists`` is
         never a child marker.
 
@@ -126,6 +126,6 @@ class Marker(metaclass=MarkerMeta):
                 does not declare.
         """
         # Imported here because ``introspection`` imports this module.
-        from magic_marker.introspection import meta_annotation_exists
+        from magic_marker.introspection import has_metadata
 
-        return meta_annotation_exists(annotation, self, owner)
+        return has_metadata(annotation, self, owner)

@@ -24,6 +24,10 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pyte
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
 - `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
 
+## API naming
+
+A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Adapters for a kind of class are submodules that expose the same `find_fields` and `get_field_annotations`.
+
 ## Architecture
 
 The public API is deliberately small and is exactly `__all__` in `__init__.py`; everything else is private. There is no global state apart from the parse cache.
@@ -34,8 +38,8 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
 **`introspection.py`: two paths that meet.**
-- `find_meta_annotation_in_class_attributes` reads each class of the MRO with `Format.FORWARDREF` and searches every annotation with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
-- `meta_annotation_exists` walks live annotation objects with an explicit work list.
+- `find_fields` reads each class of the MRO with `Format.FORWARDREF` and searches every annotation with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
+- `has_metadata` walks live annotation objects with an explicit work list.
 - For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
@@ -57,7 +61,7 @@ Inspecting a string annotation has no side effects. Keep these when changing `in
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.
 - Do not traverse `Literal` arguments. Calls, strings and arbitrary expressions in `Annotated` metadata positions stay opaque.
-- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations, which only `find_meta_annotation_in_class_attributes` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
+- Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations, which only `find_fields` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
 
 ## Style
 

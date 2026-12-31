@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from magic_marker import Marker, UnknownMarkerError
 from magic_marker.pydantic import (
-    find_meta_annotation_in_pydantic_attributes,
+    find_fields,
     get_field_annotations,
 )
 
@@ -44,7 +44,7 @@ class User(Account):
 
 def test_finds_marked_fields_in_model_order() -> None:
     """Inherited, nested and constrained fields are found."""
-    assert find_meta_annotation_in_pydantic_attributes(secret, User) == [
+    assert find_fields(User, secret) == [
         "token",
         "optional",
         "items",
@@ -70,9 +70,7 @@ def test_open_markers_do_not_disturb_pydantic(marker: Marker) -> None:
     assert (
         Model.model_json_schema()["properties"]["value"]["type"] == "integer"
     )
-    assert find_meta_annotation_in_pydantic_attributes(marker, Model) == [
-        "value"
-    ]
+    assert find_fields(Model, marker) == ["value"]
 
 
 def test_finds_marker_before_and_after_a_model_is_rebuilt() -> None:
@@ -81,13 +79,13 @@ def test_finds_marker_before_and_after_a_model_is_rebuilt() -> None:
     class Node(BaseModel):
         child: "Annotated[Leaf, secret]"  # noqa: UP037
 
-    before = find_meta_annotation_in_pydantic_attributes(secret, Node)
+    before = find_fields(Node, secret)
 
     class Leaf(BaseModel):
         pass
 
     Node.model_rebuild(_types_namespace={"Leaf": Leaf, "secret": secret})
-    after = find_meta_annotation_in_pydantic_attributes(secret, Node)
+    after = find_fields(Node, secret)
 
     assert before == after == ["child"]
 
@@ -99,4 +97,4 @@ def test_misspelled_marker_path_is_still_an_error() -> None:
         class Model(BaseModel):
             value: Annotated[int, Body.sceret]
 
-        find_meta_annotation_in_pydantic_attributes(secret, Model)
+        find_fields(Model, secret)

@@ -28,7 +28,7 @@ pip install .
 ```python
 from typing import Annotated
 
-from magic_marker import Marker, meta_annotation_exists
+from magic_marker import Marker, find_fields
 
 
 class Request(Marker, paths=("body", "query.page")):
@@ -40,22 +40,33 @@ class CreateUser:
     page: Annotated[int, Request.query.page]
 
 
-annotations = CreateUser.__annotations__
-
-assert meta_annotation_exists(annotations["name"], Request.body, CreateUser)
-assert meta_annotation_exists(
-    annotations["page"], Request.query.page, CreateUser
-)
+assert find_fields(CreateUser, Request.body) == ["name"]
+assert find_fields(CreateUser, Request.query.page) == ["page"]
 ```
 
 ## The API
 
+Every search takes what is searched first and what to find second. A *target*
+is a marker, any other object used as `Annotated` metadata, or a PEP 695 alias.
+
+| Search in | Call | Returns |
+| --- | --- | --- |
+| one annotation | `has_metadata(annotation, target, owner)` | `bool` |
+| a mapping of annotations | `find_in_mapping(annotations, target, owner)` | names |
+| a class | `find_fields(cls, target)` | names |
+| a dataclass | `magic_marker.dataclasses.find_fields(cls, target)` | names |
+| a pydantic model | `magic_marker.pydantic.find_fields(cls, target)` | names |
+
+`owner` is the class whose names a string annotation may use. `find_fields`
+works it out from the class.
+
+The rest of the package:
+
 | Name | Purpose |
 | --- | --- |
-| `meta_annotation_exists` | Find a marker, other metadata or an alias |
-| `find_meta_annotation_in_class_attributes` | List the attributes that have it |
-| `is_classvar` | Check whether an annotation is a `ClassVar` |
 | `Marker` | Base class for markers |
+| `marker.exists(annotation, owner)` | Short form of `has_metadata` |
+| `is_classvar(annotation, owner)` | Check whether it is a `ClassVar` |
 | `UnknownMarkerError` | A marker path that was not declared |
 | `AnnotationTooComplexError` | A string too deeply nested to parse |
 
@@ -121,15 +132,14 @@ assert len({Marker("query"), Marker("query")}) == 1
 
 Annotation search compares only the class and name.
 
-## Finding metadata
+## One annotation
 
-`meta_annotation_exists(annotation, target, owner)` searches an annotation at
-any depth. `owner` is the class whose names a string annotation may use.
+`has_metadata` searches an annotation at any depth:
 
 ```python
 from typing import Annotated
 
-from magic_marker import Marker, meta_annotation_exists
+from magic_marker import Marker, has_metadata
 
 
 class Field(Marker, paths=("required",)):
@@ -143,14 +153,12 @@ class Model:
     pass
 
 
-assert meta_annotation_exists(list[Annotated[str, required]], required, Model)
-assert meta_annotation_exists("Annotated[str, required]", required, Model)
-assert meta_annotation_exists(
-    "Annotated[str, Field.required]", required, Model
-)
+assert has_metadata(list[Annotated[str, required]], required, Model)
+assert has_metadata("Annotated[str, required]", required, Model)
+assert has_metadata("Annotated[str, Field.required]", required, Model)
 
 # A string used as metadata is just a string.
-assert not meta_annotation_exists(Annotated[str, "required"], required, Model)
+assert not has_metadata(Annotated[str, "required"], required, Model)
 ```
 
 It searches `Annotated`, generic types, lists and tuples, `ForwardRef`, string
@@ -162,7 +170,7 @@ An alias can be the target too:
 ```python
 from typing import Annotated
 
-from magic_marker import Marker, meta_annotation_exists
+from magic_marker import Marker, has_metadata
 
 required = Marker("required")
 
@@ -174,12 +182,12 @@ class Model:
 
 
 annotation = Model.__annotations__["value"]
-assert meta_annotation_exists(annotation, required, Model)
-assert meta_annotation_exists(annotation, Required, Model)
+assert has_metadata(annotation, required, Model)
+assert has_metadata(annotation, Required, Model)
 ```
 
-A marker can also search for itself. `marker.exists(annotation, owner)` is a
-shortcut for `meta_annotation_exists(annotation, marker, owner)`:
+A marker can also search for itself. `marker.exists(annotation, owner)` is the
+same as `has_metadata(annotation, marker, owner)`:
 
 ```python
 from typing import Annotated
@@ -198,15 +206,41 @@ class Model:
 assert Field.required.exists(Model.__annotations__["value"], Model)
 ```
 
-## Finding attributes of a class
+## A mapping of annotations
 
-`find_meta_annotation_in_class_attributes(target, owner)` returns the names of
-the annotated attributes that carry the target:
+Use `find_in_mapping` when the annotations do not come from a class body, such
+as the signature of a function:
 
 ```python
 from typing import Annotated
 
-from magic_marker import Marker, find_meta_annotation_in_class_attributes
+from magic_marker import Marker, find_in_mapping
+
+
+class Field(Marker, paths=("required",)):
+    pass
+
+
+class Handler:
+    def handle(self, user_id: Annotated[int, Field.required], note: str):
+        pass
+
+
+annotations = Handler.handle.__annotations__
+assert find_in_mapping(annotations, Field.required, Handler) == ["user_id"]
+```
+
+## Fields of a class
+
+`find_fields` returns the names of the annotated attributes that carry the
+target. Dataclasses and pydantic models have their own version in a submodule.
+
+### Any class
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker, find_fields
 
 
 class Field(Marker, paths=("required",)):
@@ -222,8 +256,7 @@ class User(Model):
     name: "Annotated[str, Field.required]"
 
 
-found = find_meta_annotation_in_class_attributes(Field.required, User)
-assert found == ["id", "name"]
+assert find_fields(User, Field.required) == ["id", "name"]
 ```
 
 Inherited attributes come first, in declaration order. A redeclared attribute
@@ -231,54 +264,14 @@ is judged by its latest annotation, and each annotation is read with the names
 of the class that declares it. `ClassVar` attributes are included; filter them
 with `is_classvar` if you need instance fields only.
 
-This function reads the annotations of the class itself, so unquoted
-annotations are executed, as described in
-[Reading annotations](#reading-annotations).
-
-## Pydantic models
-
-`magic_marker.pydantic` searches the fields that pydantic collected for a
-model. It does not import pydantic, so the library still has no runtime
-dependencies.
-
-```python
-from typing import Annotated
-
-from pydantic import BaseModel
-
-from magic_marker import Marker
-from magic_marker.pydantic import find_meta_annotation_in_pydantic_attributes
-
-
-class Field(Marker, paths=("secret",)):
-    pass
-
-
-class User(BaseModel):
-    name: str
-    password: Annotated[str, Field.secret]
-
-
-found = find_meta_annotation_in_pydantic_attributes(Field.secret, User)
-assert found == ["password"]
-```
-
-The names follow `model_fields`, so `ClassVar` attributes are not included.
-Pydantic evaluates annotations itself, including strings, so the promise not
-to execute them does not cover models.
-
-## Dataclasses
-
-`magic_marker.dataclasses` does the same for the fields of a dataclass:
+### Dataclasses
 
 ```python
 from dataclasses import dataclass
 from typing import Annotated
 
 from magic_marker import Marker
-from magic_marker.dataclasses import (
-    find_meta_annotation_in_dataclass_attributes,
-)
+from magic_marker.dataclasses import find_fields
 
 
 class Field(Marker, paths=("secret",)):
@@ -291,14 +284,44 @@ class User:
     password: "Annotated[str, Field.secret]"
 
 
-found = find_meta_annotation_in_dataclass_attributes(Field.secret, User)
-assert found == ["password"]
+assert find_fields(User, Field.secret) == ["password"]
 ```
 
 The names follow `dataclasses.fields`, so `ClassVar` and `InitVar` attributes
 are not included. An inherited field is read with the names of the class that
 declares it. A dataclass keeps quoted annotations as text, so they are not
 executed.
+
+### Pydantic models
+
+```python
+from typing import Annotated
+
+from pydantic import BaseModel
+
+from magic_marker import Marker
+from magic_marker.pydantic import find_fields
+
+
+class Field(Marker, paths=("secret",)):
+    pass
+
+
+class User(BaseModel):
+    name: str
+    password: Annotated[str, Field.secret]
+
+
+assert find_fields(User, Field.secret) == ["password"]
+```
+
+The module does not import pydantic, so the library still has no runtime
+dependencies. The names follow `model_fields`, so `ClassVar` attributes are not
+included. Pydantic evaluates annotations itself, including strings, so the
+promise not to execute them does not cover models.
+
+`magic_marker.dataclasses` and `magic_marker.pydantic` also provide
+`get_field_annotations(cls)`, the mapping of field names to annotations.
 
 ## Detecting `ClassVar`
 
@@ -323,9 +346,9 @@ is not imported at runtime and the annotations were read with
 
 ## Reading annotations
 
-Most of the library inspects annotations that you pass to it;
-`find_meta_annotation_in_class_attributes` reads them for you. Python runs unquoted
-annotations when you read them, so a call such as `value: load()` is executed
+`has_metadata` and `find_in_mapping` inspect annotations that you pass to
+them; `find_fields` reads them for you. Python runs unquoted annotations when
+you read them, so a call such as `value: load()` is executed
 by `cls.__annotations__` and by `annotationlib.get_annotations` in every
 format. To read annotations without executing them, quote them or use
 `from __future__ import annotations`.
@@ -336,7 +359,7 @@ For names that do not exist yet, use the forward-reference format:
 from annotationlib import Format, get_annotations
 from typing import Annotated
 
-from magic_marker import Marker, meta_annotation_exists
+from magic_marker import Marker, has_metadata
 
 required = Marker("required")
 
@@ -346,7 +369,7 @@ class Node:
 
 
 annotations = get_annotations(Node, format=Format.FORWARDREF)
-assert meta_annotation_exists(annotations["parent"], required, Node)
+assert has_metadata(annotations["parent"], required, Node)
 ```
 
 ## How strings are resolved
@@ -377,7 +400,7 @@ Following a PEP 695 alias evaluates its lazy definition, which does run code.
 uv sync --dev
 uv run ruff format .
 uv run ruff check .
-uv run mypy src
+uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py
 uv run lint-imports
 ```
 

@@ -11,11 +11,11 @@ from magic_marker import (
     AnnotationTooComplexError,
     Marker,
     UnknownMarkerError,
-    find_meta_annotation_in_class_attributes,
+    find_fields,
+    find_in_mapping,
+    has_metadata,
     is_classvar,
-    meta_annotation_exists,
 )
-from magic_marker.introspection import find_meta_annotation_in_mapping
 
 
 class Field(Marker):
@@ -47,7 +47,7 @@ class Model:
 
 def found(annotation: object, target: object = required) -> bool:
     """Search from the plain owner."""
-    return meta_annotation_exists(annotation, target, Model)
+    return has_metadata(annotation, target, Model)
 
 
 @pytest.mark.parametrize(
@@ -112,8 +112,8 @@ def test_searches_forward_references_from_annotationlib() -> None:
         other: list[Undefined]  # noqa: F821
 
     annotations = get_annotations(Record, format=Format.FORWARDREF)
-    assert meta_annotation_exists(annotations["value"], required, Record)
-    assert not meta_annotation_exists(annotations["other"], required, Record)
+    assert has_metadata(annotations["value"], required, Record)
+    assert not has_metadata(annotations["other"], required, Record)
 
 
 def test_metadata_comparison_never_calls_eq() -> None:
@@ -138,8 +138,8 @@ def test_class_attribute_value_is_not_an_annotation(name: str) -> None:
         text: str = "Annotated[int, required]"
         items: list[object] = [Annotated[int, required]]
 
-    assert not meta_annotation_exists(name, required, Defaults)
-    assert not meta_annotation_exists(f"Defaults.{name}", required, Model)
+    assert not has_metadata(name, required, Defaults)
+    assert not has_metadata(f"Defaults.{name}", required, Model)
 
 
 def test_module_level_string_alias_is_followed() -> None:
@@ -161,13 +161,13 @@ class Child(Base):
 
 def test_finds_inherited_marker() -> None:
     """Names are looked up in base classes."""
-    assert meta_annotation_exists("Annotated[int, local]", Base.local, Child)
+    assert has_metadata("Annotated[int, local]", Base.local, Child)
     assert found("Annotated[int, Child.local]", Base.local)
 
 
 def test_module_name_wins_over_inherited_attribute() -> None:
     """An inherited attribute does not hide a module-level name."""
-    assert meta_annotation_exists("Annotated[int, required]", required, Child)
+    assert has_metadata("Annotated[int, required]", required, Child)
 
 
 @pytest.mark.parametrize("annotated", [True, False])
@@ -184,9 +184,7 @@ def test_base_module_is_used_only_for_annotated_bases(
     class Local(module.Remote):  # type: ignore[name-defined]
         pass
 
-    result = meta_annotation_exists(
-        "Annotated[int, marker]", module.marker, Local
-    )
+    result = has_metadata("Annotated[int, marker]", module.marker, Local)
     assert result is annotated
 
 
@@ -197,7 +195,7 @@ def test_builtins_are_not_resolved_through_bases(base: type) -> None:
     class Sub(base):  # type: ignore[misc, valid-type]
         pass
 
-    assert not meta_annotation_exists("Annotated[int, str]", str, Sub)
+    assert not has_metadata("Annotated[int, str]", str, Sub)
 
 
 @pytest.mark.parametrize(
@@ -291,7 +289,7 @@ def test_string_inspection_does_not_execute_code() -> None:
         item = Explosive()
         cls = Explosive
 
-    assert not meta_annotation_exists(
+    assert not has_metadata(
         "Annotated[cls.boom(), item.value, list[item.value]]",
         required,
         Owner,
@@ -368,14 +366,14 @@ class Derived(Parent):
     replaced: int
 
 
-def test_find_in_class_keeps_declaration_order() -> None:
+def test_find_fields_keeps_declaration_order() -> None:
     """Base attributes come first; a redeclaration keeps its place."""
-    assert find_meta_annotation_in_class_attributes(required, Parent) == [
+    assert find_fields(Parent, required) == [
         "first",
         "second",
         "replaced",
     ]
-    assert find_meta_annotation_in_class_attributes(required, Derived) == [
+    assert find_fields(Derived, required) == [
         "first",
         "plain",
         "second",
@@ -383,26 +381,22 @@ def test_find_in_class_keeps_declaration_order() -> None:
     ]
 
 
-def test_find_in_class_uses_the_declaring_class() -> None:
+def test_find_fields_uses_the_declaring_class() -> None:
     """A subclass cannot change what an inherited annotation means."""
-    assert find_meta_annotation_in_class_attributes(Parent.local, Derived) == [
-        "own"
-    ]
+    assert find_fields(Derived, Parent.local) == ["own"]
 
 
-def test_find_in_class_accepts_an_alias() -> None:
+def test_find_fields_accepts_an_alias() -> None:
     """A PEP 695 alias can be the target."""
-    assert find_meta_annotation_in_class_attributes(Required, Derived) == [
-        "last"
-    ]
+    assert find_fields(Derived, Required) == ["last"]
 
 
-def test_find_in_class_without_annotations() -> None:
+def test_find_fields_without_annotations() -> None:
     """A class without annotations has nothing to report."""
-    assert find_meta_annotation_in_class_attributes(required, Model) == []
+    assert find_fields(Model, required) == []
 
 
-def test_find_in_class_does_not_run_strings() -> None:
+def test_find_fields_does_not_run_strings() -> None:
     """Calls in string annotations are not executed, and text is skipped."""
 
     class Owner:
@@ -414,25 +408,23 @@ def test_find_in_class_does_not_run_strings() -> None:
         text: "just a description"  # noqa: F722
         marked: "Annotated[int, required]"  # noqa: UP037
 
-    assert find_meta_annotation_in_class_attributes(required, Owner) == [
-        "marked"
-    ]
+    assert find_fields(Owner, required) == ["marked"]
 
 
-def test_find_in_class_handles_unknown_names_and_classvar() -> None:
+def test_find_fields_handles_unknown_names_and_classvar() -> None:
     """Forward references are searched and ``ClassVar`` is not filtered."""
 
     class Owner:
         later: Annotated[Undefined, required]  # noqa: F821
         shared: ClassVar[Annotated[int, required]]
 
-    assert find_meta_annotation_in_class_attributes(required, Owner) == [
+    assert find_fields(Owner, required) == [
         "later",
         "shared",
     ]
 
 
-def test_find_in_class_reports_a_redeclared_attribute_once() -> None:
+def test_find_fields_reports_a_redeclared_attribute_once() -> None:
     """An attribute marked in both classes is listed one time."""
 
     class Old:
@@ -442,7 +434,7 @@ def test_find_in_class_reports_a_redeclared_attribute_once() -> None:
     class New(Old):
         first: Annotated[str, required]
 
-    assert find_meta_annotation_in_class_attributes(required, New) == [
+    assert find_fields(New, required) == [
         "first",
         "second",
     ]
@@ -455,7 +447,7 @@ def test_find_in_mapping_keeps_the_order_of_the_mapping() -> None:
         "skipped": int,
         "a": "Annotated[int, required]",
     }
-    assert find_meta_annotation_in_mapping(required, annotations, Model) == [
+    assert find_in_mapping(annotations, required, Model) == [
         "b",
         "a",
     ]
@@ -464,7 +456,5 @@ def test_find_in_mapping_keeps_the_order_of_the_mapping() -> None:
 def test_find_in_mapping_reads_strings_with_the_owner() -> None:
     """The owner decides what a name in a string means."""
     annotations = {"x": "Annotated[int, local]"}
-    assert find_meta_annotation_in_mapping(Parent.local, annotations, Parent)
-    assert not find_meta_annotation_in_mapping(
-        Parent.local, annotations, Model
-    )
+    assert find_in_mapping(annotations, Parent.local, Parent)
+    assert not find_in_mapping(annotations, Parent.local, Model)

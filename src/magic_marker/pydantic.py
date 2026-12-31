@@ -3,11 +3,11 @@
 from collections.abc import Mapping
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
-from magic_marker.introspection import find_meta_annotation_in_mapping
+from magic_marker.introspection import find_in_mapping
 
 
 @runtime_checkable
-class IPydanticModel(Protocol):
+class PydanticModel(Protocol):
     """The part of a pydantic model class that the search reads.
 
     ``__pydantic_fields__`` is the dictionary behind ``model_fields``. Type
@@ -19,7 +19,7 @@ class IPydanticModel(Protocol):
 
 
 @runtime_checkable
-class IField(Protocol):
+class PydanticField(Protocol):
     """The part of a pydantic field that the search reads."""
 
     def rebuild_annotation(self) -> Any:
@@ -28,21 +28,19 @@ class IField(Protocol):
 
 
 def get_field_annotations(
-    cls: type[IPydanticModel],
+    cls: type[PydanticModel],
 ) -> dict[str, object]:
     """Return the annotations that pydantic collected for a model."""
-    fields: Mapping[str, IField] = cls.__pydantic_fields__
+    fields: Mapping[str, PydanticField] = cls.__pydantic_fields__
     return {name: field.rebuild_annotation() for name, field in fields.items()}
 
 
-def find_meta_annotation_in_pydantic_attributes(
-    meta_annotation: object, owner: type[IPydanticModel]
-) -> list[str]:
+def find_fields(cls: type[PydanticModel], target: object) -> list[str]:
     """Find the fields of a pydantic model that carry metadata.
 
     Args:
-        meta_annotation: Metadata or alias to find.
-        owner: Model class whose fields are searched.
+        cls: Model class whose fields are searched.
+        target: Metadata or alias to find.
 
     Returns:
         Field names in the order of ``model_fields``.
@@ -52,8 +50,4 @@ def find_meta_annotation_in_pydantic_attributes(
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    return find_meta_annotation_in_mapping(
-        meta_annotation,
-        get_field_annotations(owner),
-        owner,
-    )
+    return find_in_mapping(get_field_annotations(cls), target, cls)
