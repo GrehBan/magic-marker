@@ -1,12 +1,12 @@
-"""Tests for marker objects and the registry."""
+"""Tests for marker objects."""
 
 import pytest
 
-from magic_marker import Marker, MarkerRegistry, marker_qualname
+from magic_marker import Marker, UnknownMarkerError
 
 
 class Field(Marker):
-    """Markers used by these tests."""
+    """An open marker class: any path is allowed."""
 
 
 class Other(Marker):
@@ -22,7 +22,24 @@ class Tagged(Marker):
         self.default = default
 
 
-type Alias = int
+class Request(Marker, paths=("body", "query.page.size")):
+    """A marker class with declared paths."""
+
+    def helper(self) -> str:
+        """Be a real attribute next to the declared paths."""
+        return self.name
+
+
+class Extended(Request, paths=("header",)):
+    """A subclass that adds a path."""
+
+
+class Inherited(Request):
+    """A subclass that adds nothing."""
+
+
+class Nothing(Marker, paths=()):
+    """A marker class that declares no paths."""
 
 
 def test_instance_attribute_creates_child() -> None:
@@ -38,18 +55,90 @@ def test_class_attribute_creates_marker() -> None:
     assert Field.REQUEST.PARAM == Field("REQUEST.PARAM")
 
 
-@pytest.mark.parametrize("target", [Field, Field("body")])
+@pytest.mark.parametrize("target", [Field, Field("body"), Request])
 def test_private_attribute_raises(target: object) -> None:
     """Private names never create markers."""
     with pytest.raises(AttributeError):
         _ = target._private  # type: ignore[attr-defined]
 
 
-def test_any_public_name_is_a_path_segment() -> None:
-    """A misspelled name is a new marker; this is the documented design."""
+def test_open_class_accepts_any_name() -> None:
+    """Without declared paths a misspelling is a new marker."""
     assert hasattr(Field, "regster")
     assert Field.name == Field("name")
     assert Field("body").name == "body"
+
+
+def test_declared_paths_and_their_prefixes() -> None:
+    """Every declared path can be reached step by step."""
+    assert Request.body == Request("body")
+    assert Request.query.page.size == Request("query.page.size")
+    assert Request("query").page == Request("query.page")
+    assert Request.body.helper() == "body"
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        lambda: Request.bdy,
+        lambda: Request.body.page,
+        lambda: Request.query.pgae,
+        lambda: Request("bdy"),
+        lambda: Nothing.body,
+    ],
+    ids=["class", "child", "nested", "constructor", "empty"],
+)
+def test_undeclared_path_raises(access: object) -> None:
+    """A misspelled path is an error."""
+    assert callable(access)
+    with pytest.raises(UnknownMarkerError):
+        access()
+
+
+def test_unknown_marker_error_is_an_attribute_error() -> None:
+    """``hasattr`` reports undeclared names as missing."""
+    assert not hasattr(Request, "bdy")
+    assert not hasattr(Request("body"), "bdy")
+
+
+def test_subclass_inherits_and_extends_paths() -> None:
+    """A subclass keeps the parent's paths and may add more."""
+    assert Extended.header.name == "header"
+    assert Extended.body.name == "body"
+    assert Inherited.body.name == "body"
+    with pytest.raises(UnknownMarkerError):
+        _ = Request.header
+    with pytest.raises(UnknownMarkerError):
+        _ = Inherited.header
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", "a..b", "_private", "a._b", "not-a-name", "a.name", "helper"],
+)
+def test_unreachable_declaration_raises(path: str) -> None:
+    """A path that attribute access cannot produce is rejected."""
+    with pytest.raises(ValueError, match="path|in use"):
+
+        class Broken(Request, paths=(path,)):
+            pass
+
+
+def test_name_is_allowed_as_first_segment() -> None:
+    """``Class.name`` creates a marker, unlike ``marker.name``."""
+
+    class Named(Marker, paths=("name",)):
+        pass
+
+    assert Named.name.name == "name"
+
+
+def test_single_string_is_not_a_collection_of_paths() -> None:
+    """A lone string would silently declare single letters."""
+    with pytest.raises(TypeError):
+
+        class Broken(Marker, paths="body"):
+            pass
 
 
 def test_equality_uses_class_and_name() -> None:
@@ -65,49 +154,3 @@ def test_equality_includes_extra_attributes() -> None:
     """Markers with different state are not equal."""
     assert Tagged("page", 1) == Tagged("page", 1)
     assert Tagged("page", 1) != Tagged("page", 2)
-
-
-def test_decorator_keeps_the_decorated_class() -> None:
-    """Using a marker as a decorator registers and returns the class."""
-
-    @Field("decorator")
-    class Decorated(Marker):
-        pass
-
-    assert isinstance(Decorated, type)
-    assert Decorated.__name__ == "Decorated"
-
-
-def test_call_returns_its_argument() -> None:
-    """Registering an instance or alias returns it unchanged."""
-    marker = Field("a")
-    other = Field("b")
-    assert marker(other) is other
-    assert marker(Alias) is Alias
-
-
-def test_marker_qualname() -> None:
-    """Qualified names include the module and class."""
-    assert marker_qualname(Field) == f"{__name__}.Field"
-    assert marker_qualname(Field("x")) == f"{__name__}.Field.x"
-    assert marker_qualname(Alias) == f"{__name__}.Alias"
-
-
-def test_subclass_is_registered() -> None:
-    """Defining a marker subclass registers it."""
-    assert Marker.__registry__.resolve("Field", Field) is Field
-
-
-@pytest.mark.parametrize(
-    "name", [f"{__name__}.Field.auth", "Field.auth"], ids=["full", "relative"]
-)
-def test_registry_resolves_full_and_relative_names(name: str) -> None:
-    """A dotted name may be qualified or relative to the owner's module."""
-    registry = MarkerRegistry()
-    registry.register(Field("auth"))
-    assert registry.resolve(name, Field) is Field
-
-
-def test_registry_returns_none_for_unknown_name() -> None:
-    """Unknown names resolve to nothing."""
-    assert MarkerRegistry().resolve("nope", Field) is None

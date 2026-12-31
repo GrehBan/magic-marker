@@ -3,7 +3,7 @@ name = "magic-marker"
 version = "0.1.0"
 description = "Typed marker and non-evaluating annotation introspection utilities"
 readme = "README.md"
-requires-python = ">=3.15"
+requires-python = ">=3.14"
 dependencies = []
 
 [dependency-groups]
@@ -23,7 +23,7 @@ build-backend = "hatchling.build"
 [tool.ruff]
 line-length = 79
 src = ["src", "tests"]
-target-version = "py315"
+target-version = "py314"
 exclude = [
     ".git",
     "build",
@@ -108,7 +108,7 @@ layers = [
 ]
 
 [tool.mypy]
-python_version = "3.15"
+python_version = "3.14"
 mypy_path = "src"
 show_error_codes = true
 show_error_context = true

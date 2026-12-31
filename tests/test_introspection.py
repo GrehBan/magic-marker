@@ -1,6 +1,7 @@
 """Tests for annotation inspection."""
 
 import sys
+from annotationlib import Format, get_annotations
 from types import ModuleType
 from typing import Annotated, ClassVar, ForwardRef, Literal
 
@@ -9,15 +10,10 @@ import pytest
 from magic_marker import (
     AnnotationTooComplexError,
     Marker,
-    annotation_names,
-    declared_annotations,
+    UnknownMarkerError,
     is_classvar,
-    iter_annotation_refs,
     meta_annotation_exists,
-    resolve_qualified_name,
-    string_annotation_head,
 )
-from magic_marker._sentinel import MISSING
 
 
 class Field(Marker):
@@ -31,8 +27,13 @@ class Other(Marker):
     """An unrelated marker class."""
 
 
+class Closed(Marker, paths=("body.path",)):
+    """A marker class with declared paths."""
+
+
 required = Field("required")
 body = Field("body")
+closed_body = Closed("body")
 ModuleAlias = "Annotated[int, required]"
 
 type Required[T] = Annotated[T, required]
@@ -78,7 +79,7 @@ def test_finds_marker(annotation: object) -> None:
         "Literal['Annotated[int, required]']",
         "Annotated[int, Field('required')]",
         "Annotated[int, Other.required]",
-        "not valid (",
+        "Annotated[int, Unimported.required]",
     ],
 )
 def test_does_not_find_marker(annotation: object) -> None:
@@ -90,6 +91,27 @@ def test_finds_alias() -> None:
     """A PEP 695 alias can be the target."""
     assert found(Required[int], Required)
     assert found("list[Required[int]]", Required)
+
+
+def test_unimported_marker_class_is_not_found() -> None:
+    """Names are resolved from the owner only; there is no global registry."""
+
+    class Local(Marker):
+        pass
+
+    assert not found("Annotated[int, Local.a]", Local.a)
+
+
+def test_searches_forward_references_from_annotationlib() -> None:
+    """Annotations with unknown names can still be searched."""
+
+    class Record:
+        value: Annotated[Undefined, required]  # noqa: F821
+        other: list[Undefined]  # noqa: F821
+
+    annotations = get_annotations(Record, format=Format.FORWARDREF)
+    assert meta_annotation_exists(annotations["value"], required, Record)
+    assert not meta_annotation_exists(annotations["other"], required, Record)
 
 
 def test_metadata_comparison_never_calls_eq() -> None:
@@ -138,14 +160,12 @@ class Child(Base):
 def test_finds_inherited_marker() -> None:
     """Names are looked up in base classes."""
     assert meta_annotation_exists("Annotated[int, local]", Base.local, Child)
-    assert meta_annotation_exists(
-        "Annotated[int, Child.local]", Base.local, Model
-    )
+    assert found("Annotated[int, Child.local]", Base.local)
 
 
 def test_module_name_wins_over_inherited_attribute() -> None:
     """An inherited attribute does not hide a module-level name."""
-    assert resolve_qualified_name(["required"], Child) is required
+    assert meta_annotation_exists("Annotated[int, required]", required, Child)
 
 
 @pytest.mark.parametrize("annotated", [True, False])
@@ -162,8 +182,10 @@ def test_base_module_is_used_only_for_annotated_bases(
     class Local(module.Remote):  # type: ignore[name-defined]
         pass
 
-    value = resolve_qualified_name(["marker"], Local)
-    assert value is (module.marker if annotated else MISSING)
+    result = meta_annotation_exists(
+        "Annotated[int, marker]", module.marker, Local
+    )
+    assert result is annotated
 
 
 @pytest.mark.parametrize("base", [object, dict, Marker])
@@ -173,7 +195,7 @@ def test_builtins_are_not_resolved_through_bases(base: type) -> None:
     class Sub(base):  # type: ignore[misc, valid-type]
         pass
 
-    assert annotation_names("str", Sub) == [("str", MISSING)]
+    assert not meta_annotation_exists("Annotated[int, str]", str, Sub)
 
 
 @pytest.mark.parametrize(
@@ -182,12 +204,13 @@ def test_builtins_are_not_resolved_through_bases(base: type) -> None:
         ("Annotated[int, body.path]", body.path),
         ("Annotated[int, body.path.value]", body.path.value),
         ("Annotated[int, Field.body.path]", body.path),
-        ("Annotated[int, Unknown.required]", None),
+        ("Annotated[int, closed_body.path]", Closed.body.path),
+        ("Annotated[int, Closed.body.path]", Closed.body.path),
     ],
 )
-def test_path_through_variable(annotation: str, target: object) -> None:
-    """A variable holding a marker can start a dotted path."""
-    assert found(annotation, target) is (target is not None)
+def test_finds_dotted_path(annotation: str, target: object) -> None:
+    """A path may start from a marker class or a variable."""
+    assert found(annotation, target)
 
 
 @pytest.mark.parametrize(
@@ -208,11 +231,28 @@ def test_real_attributes_are_not_child_markers(
 
 
 @pytest.mark.parametrize(
+    "annotation",
+    [
+        "Annotated[int, Closed.bdy]",
+        "Annotated[int, Closed.body.pth]",
+        "Annotated[int, closed_body.pth]",
+    ],
+)
+@pytest.mark.parametrize("target", [Closed.body, required, object()])
+def test_misspelled_path_in_string_raises(
+    annotation: str, target: object
+) -> None:
+    """A typo in a declared class is reported, whatever is searched for."""
+    with pytest.raises(UnknownMarkerError):
+        found(annotation, target)
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "list[" * 300 + "int" + "]" * 300,
-        "a" + ".a" * 100_000,
-        "-" * 100_000 + "a",
+        "a" + ".a" * 200_000,
+        "-" * 200_000 + "a",
     ],
     ids=["brackets", "attributes", "unary"],
 )
@@ -221,20 +261,18 @@ def test_too_complex_annotation_raises(source: str) -> None:
     with pytest.raises(AnnotationTooComplexError):
         found(source)
     with pytest.raises(AnnotationTooComplexError):
-        string_annotation_head(source)
-    with pytest.raises(AnnotationTooComplexError):
-        annotation_names(source, Model)
+        is_classvar(source, Model)
 
 
 @pytest.mark.parametrize("source", ["a b", "(", "a[", ")", "\x00", ""])
 def test_invalid_annotation_is_opaque(source: str) -> None:
-    """Text that is not an expression yields nothing."""
-    assert annotation_names(source, Model) == []
-    assert string_annotation_head(source) is None
+    """Text that is not an expression matches nothing."""
+    assert not found(source)
+    assert not is_classvar(source, Model)
 
 
 def test_string_inspection_does_not_execute_code() -> None:
-    """Calls written in a string annotation are never run."""
+    """Calls and descriptors named in a string are never run."""
 
     class Explosive:
         @property
@@ -250,45 +288,10 @@ def test_string_inspection_does_not_execute_code() -> None:
         cls = Explosive
 
     assert not meta_annotation_exists(
-        "Annotated[cls.boom(), item.value]", required, Owner
+        "Annotated[cls.boom(), item.value, list[item.value]]",
+        required,
+        Owner,
     )
-    assert resolve_qualified_name(["item", "value"], Owner) is MISSING
-
-
-def test_declared_annotations_keeps_strings_and_forward_refs() -> None:
-    """Quoted names stay strings; unknown names become forward references."""
-
-    class Record:
-        quoted: "str"  # noqa: UP037
-        unknown: Undefined  # noqa: F821
-
-    annotations = declared_annotations(Record)
-    assert annotations["quoted"] == "str"
-    assert isinstance(annotations["unknown"], ForwardRef)
-
-
-def test_declared_annotations_runs_unquoted_code() -> None:
-    """Python evaluates unquoted annotations; this is documented."""
-    calls: list[str] = []
-
-    class Record:
-        value: calls.append("run")
-
-    declared_annotations(Record)
-    assert calls
-
-
-def test_future_annotations_are_not_executed() -> None:
-    """Postponed annotations are read as text."""
-    namespace: dict[str, object] = {"__name__": __name__}
-    exec(
-        "from __future__ import annotations\n"
-        "class Record:\n    value: boom()\n",
-        namespace,
-    )
-    record = namespace["Record"]
-    assert isinstance(record, type)
-    assert declared_annotations(record) == {"value": "boom()"}
 
 
 @pytest.mark.parametrize(
@@ -309,24 +312,8 @@ def test_is_classvar(annotation: object) -> None:
 
 
 @pytest.mark.parametrize(
-    "annotation", [int, "int", "list[ClassVar[int]]", None, "("]
+    "annotation", [int, "int", "list[ClassVar[int]]", None]
 )
 def test_is_not_classvar(annotation: object) -> None:
     """Only an outer ``ClassVar`` counts."""
     assert not is_classvar(annotation, Model)
-
-
-def test_iter_annotation_refs_splits_metadata() -> None:
-    """Direct metadata is flagged and literal values are skipped."""
-    refs = iter_annotation_refs(
-        "Annotated[list[Literal['x']], required, call()]", Model
-    )
-    assert [(name, meta) for name, _, meta in refs] == [
-        ("required", True),
-        ("list", False),
-    ]
-
-
-def test_resolve_empty_name() -> None:
-    """There is nothing to resolve in an empty path."""
-    assert resolve_qualified_name([], Model) is MISSING
