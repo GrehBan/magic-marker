@@ -24,6 +24,8 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.14 pyte
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
 - `import-linter` enforces that `introspection` may import `marker` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
 
+- `.github/workflows/ci.yml` runs these checks on Python 3.14 and 3.15. Change it together with this list; actions are pinned by commit SHA.
+
 ## API naming
 
 A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Adapters for a kind of class are submodules that expose the same `find_fields` and `get_field_annotations`.
