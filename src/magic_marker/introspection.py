@@ -132,12 +132,26 @@ def find_in_mapping(
     ]
 
 
+def declarations(cls: type) -> dict[str, tuple[object, type]]:
+    """Map each annotated name to its latest annotation and declaring class.
+
+    Base class names come first, in declaration order.
+    """
+    # A subclass replaces the entry of its base and keeps the position.
+    declared: dict[str, tuple[object, type]] = {}
+    for base in reversed(cls.__mro__):
+        annotations = get_annotations(base, format=Format.FORWARDREF)
+        for name, annotation in annotations.items():
+            declared[name] = (annotation, base)
+    return declared
+
+
 def find_fields(cls: type, target: object) -> list[str]:
     """Find the annotated attributes of a class that carry metadata.
 
     Inherited annotations are included, and a redeclared attribute is judged
-    by its latest annotation. Each annotation is searched with the class that
-    declares it as the owner. String annotations are not evaluated, but
+    only by its latest annotation. Each annotation is searched with the class
+    that declares it as the owner. String annotations are not evaluated, but
     reading unquoted annotations runs their code.
 
     Args:
@@ -152,13 +166,11 @@ def find_fields(cls: type, target: object) -> list[str]:
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    # A subclass overwrites the answer of its base and keeps the position.
-    matches: dict[str, bool] = {}
-    for base in reversed(cls.__mro__):
-        annotations = get_annotations(base, format=Format.FORWARDREF)
-        found = find_in_mapping(annotations, target, base)
-        matches.update({name: name in found for name in annotations})
-    return [name for name, matched in matches.items() if matched]
+    return [
+        name
+        for name, (annotation, base) in declarations(cls).items()
+        if has_metadata(annotation, target, base)
+    ]
 
 
 def is_classvar(annotation: object, owner: type) -> bool:
@@ -230,14 +242,16 @@ def _matches_path(name: str, target: object, owner: type) -> bool:
         namespaces: list[Mapping[str, object]] = []
         if isinstance(root, Marker):
             cls = type(root)
-            prefix = [cast("str", vars(root)["name"])]
+            prefix = [root.name]
             namespaces.append(vars(root))
         elif isinstance(root, type) and issubclass(root, Marker):
             cls, prefix = root, []
+            # Class access also finds what the metaclass defines.
+            namespaces.extend(vars(m) for m in type(cls).__mro__)
         else:
             continue
         namespaces.extend(vars(c) for c in cls.__mro__)
-        if not _is_child_path(tail, cls, target, namespaces):
+        if not _is_child_path(tail, cls, namespaces):
             continue
         path = ".".join([*prefix, *tail])
         cls._check_path(path)
@@ -250,7 +264,6 @@ def _matches_path(name: str, target: object, owner: type) -> bool:
 def _is_child_path(
     tail: list[str],
     cls: type[Marker],
-    target: object,
     root: list[Mapping[str, object]],
 ) -> bool:
     """Check that ``tail`` would only create child markers on a live marker.
@@ -258,9 +271,12 @@ def _is_child_path(
     A private name or an existing attribute ends the chain of child markers.
     """
     child: list[Mapping[str, object]] = [{"name": None}]
-    child.extend(vars(c) for c in cls.__mro__)
-    if type(target) is cls:
-        child.append(vars(target))
+    for base in cls.__mro__:
+        namespace = vars(base)
+        child.append(namespace)
+        # The instance attributes its methods assign, without making one.
+        assigned = namespace.get("__static_attributes__", ())
+        child.append(dict.fromkeys(assigned))
     for index, part in enumerate(tail):
         namespaces = child if index else root
         if part.startswith("_") or any(part in n for n in namespaces):

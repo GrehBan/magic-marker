@@ -1,5 +1,7 @@
 """Tests for the search of pydantic model fields."""
 
+import sys
+from types import ModuleType
 from typing import Annotated, ClassVar
 
 import pytest
@@ -98,3 +100,44 @@ def test_misspelled_marker_path_is_still_an_error() -> None:
             value: Annotated[int, Body.sceret]
 
         find_fields(Model, secret)
+
+
+def test_unresolved_inherited_field_is_read_in_its_own_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subclass module cannot redirect the names of the base class."""
+    remote = ModuleType("remote_models")
+    monkeypatch.setitem(sys.modules, remote.__name__, remote)
+    exec(  # noqa: S102
+        "from typing import Annotated\n"
+        "from pydantic import BaseModel\n"
+        "from magic_marker import Marker\n"
+        "secret = Marker('base')\n"
+        "class RemoteBase(BaseModel):\n"
+        "    child: 'Annotated[Leaf, secret]'\n",
+        vars(remote),
+    )
+    local = ModuleType("local_models")
+    monkeypatch.setitem(sys.modules, local.__name__, local)
+    vars(local)["RemoteBase"] = vars(remote)["RemoteBase"]
+    exec(  # noqa: S102
+        "from magic_marker import Marker\n"
+        "secret = Marker('local')\n"
+        "class Child(RemoteBase):\n"
+        "    pass\n",
+        vars(local),
+    )
+    child = vars(local)["Child"]
+
+    assert find_fields(child, vars(remote)["secret"]) == ["child"]
+    assert find_fields(child, vars(local)["secret"]) == []
+
+
+def test_rejects_a_plain_class() -> None:
+    """The error matches the one of the dataclass search."""
+
+    class Plain:
+        pass
+
+    with pytest.raises(TypeError, match="not a pydantic model"):
+        find_fields(Plain, Marker("m"))  # type: ignore[arg-type]

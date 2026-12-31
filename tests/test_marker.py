@@ -205,3 +205,30 @@ def test_exists_is_not_a_path_segment() -> None:
     """The method name is taken from the paths of open classes too."""
     assert not isinstance(Field("a").exists, Marker)
     assert not isinstance(Field.exists, Marker)
+
+
+def test_metaclass_attribute_cannot_be_declared() -> None:
+    """``mro`` comes from ``type``, so class access never makes a marker."""
+    with pytest.raises(ValueError, match="already in use"):
+
+        class Bad(Marker, paths=("mro",)):
+            pass
+
+    class Fine(Marker, paths=("tree.mro",)):
+        pass
+
+    assert Fine.tree.mro == Fine("tree.mro")
+
+
+def test_equality_compares_slots() -> None:
+    """State kept in ``__slots__`` is not invisible."""
+
+    class Slotted(Marker):
+        __slots__ = ("unit",)
+
+        def __init__(self, name: str, unit: str = "m") -> None:
+            super().__init__(name)
+            self.unit = unit
+
+    assert Slotted("a", "m") == Slotted("a", "m")
+    assert Slotted("a", "m") != Slotted("a", "km")

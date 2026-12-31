@@ -482,3 +482,53 @@ def test_find_in_mapping_reads_strings_with_the_owner() -> None:
     annotations = {"x": "Annotated[int, local]"}
     assert find_in_mapping(annotations, Parent.local, Parent)
     assert not find_in_mapping(annotations, Parent.local, Model)
+
+
+def test_string_path_to_a_metaclass_attribute_matches_nothing() -> None:
+    """Live ``Field.mro`` is a method of ``type``, not a marker."""
+    assert not has_metadata("Annotated[int, Field.mro]", Field("mro"), Model)
+    assert has_metadata("Annotated[int, Field.a.mro]", Field("a.mro"), Model)
+
+
+class Stateful(Marker, paths=("foo",)):
+    """A closed class whose instances carry one more attribute."""
+
+    def __init__(self, name: str, default: int = 0) -> None:
+        """Store the extra attribute."""
+        super().__init__(name)
+        self.default = default
+
+
+@pytest.mark.parametrize(
+    "target", [Stateful("foo"), Other("x"), object()], ids=repr
+)
+def test_instance_attribute_is_not_a_path_for_any_target(
+    target: object,
+) -> None:
+    """The answer does not depend on what is searched for."""
+    assert not has_metadata(
+        "Annotated[int, Stateful.foo.default]", target, Model
+    )
+
+
+def test_attributes_of_the_target_do_not_change_matching() -> None:
+    """An attribute added to one marker says nothing about other markers."""
+    target = Other("a.extra")
+    target.extra = 1
+
+    assert has_metadata("Annotated[int, Other.a.extra]", target, Model)
+
+
+def test_shadowed_annotation_is_not_inspected() -> None:
+    """A redeclared attribute hides the errors of the base annotation."""
+
+    class Base:
+        x: "Annotated[int, Stateful.typo]"  # noqa: UP037
+        y: "Annotated[int, Stateful.foo]"  # noqa: UP037
+
+    class Derived(Base):
+        x: int
+
+    assert find_fields(Derived, Stateful("foo")) == ["y"]
+    with pytest.raises(UnknownMarkerError):
+        find_fields(Base, Stateful("foo"))

@@ -11,11 +11,12 @@ class UnknownMarkerError(AttributeError):
 class MarkerMeta(type):
     """Create marker attributes for missing class attributes."""
 
-    def __getattr__(cls, name: str) -> Marker:
+    def __getattr__[T](cls: type[T], name: str) -> T:
         """Create a marker for an unknown public class attribute."""
         if name.startswith("_"):
             raise AttributeError(name)
-        return cast(type[Marker], cls)(name)
+        # Only ``Marker`` and its subclasses have this metaclass.
+        return cast("T", cast("type[Marker]", cls)(name))
 
 
 class Marker(metaclass=MarkerMeta):
@@ -63,7 +64,11 @@ class Marker(metaclass=MarkerMeta):
             if not part.isidentifier() or part.startswith("_"):
                 raise ValueError(f"invalid marker path: {path!r}")
             # ``name`` is an instance attribute, so it cannot be a child.
-            taken = any(part in vars(base) for base in cls.__mro__)
+            owners = list(cls.__mro__)
+            if not index:
+                # Class access also finds what the metaclass defines.
+                owners.extend(type(cls).__mro__)
+            taken = any(part in vars(owner) for owner in owners)
             if taken or (index and part == "name"):
                 raise ValueError(f"{part!r} in {path!r} is already in use")
         return parts
@@ -95,7 +100,8 @@ class Marker(metaclass=MarkerMeta):
         """Compare markers of the same class by name and extra attributes."""
         if not isinstance(other, Marker) or type(other) is not type(self):
             return NotImplemented
-        return vars(self) == vars(other)
+        # Unlike ``vars``, the state also covers ``__slots__``.
+        return object.__getstate__(self) == object.__getstate__(other)
 
     def __hash__(self) -> int:
         """Hash by marker class and name."""

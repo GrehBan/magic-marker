@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 uv sync --dev
 uv run ruff format .
 uv run ruff check .
-uv run mypy src
+uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py tests/test_typing.py
 uv run lint-imports
 uv run pip-audit
 uv run pytest
@@ -40,11 +40,12 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
 **`introspection.py`: two paths that meet.**
-- `find_fields` reads each class of the MRO with `Format.FORWARDREF` and searches every annotation with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
+- `find_fields` reads each class of the MRO with `Format.FORWARDREF` and searches the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
 - `has_metadata` walks live annotation objects with an explicit work list.
 - For a string, `_expand_string` uses `_iter_refs` to walk the parsed AST. A dotted metadata name that does not resolve goes to `_matches_path`, which decides whether live attribute access would have built the target marker.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
+- It takes as `owner` the class that declared each field, found by `introspection.declarations`.
 - It reads `__pydantic_fields__` through protocols; pydantic is a dev dependency only, used by the tests.
 - The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py`.
 
@@ -58,7 +59,7 @@ Inspecting a string annotation has no side effects. Keep these when changing `in
 - Never `eval` annotation strings or use `typing.get_type_hints()`. Parse with `ast.parse(mode="eval")`.
 - Resolve names only through `vars()` of classes and modules, never `getattr`. This avoids running descriptors, and on markers it would invent child markers.
 - Compare metadata by identity, or by exact class and `name` for markers. Never call `==` on arbitrary metadata.
-- Never create a marker while matching; compare names instead.
+- Never create a marker while matching; compare names instead. The instance attributes of a marker that does not exist yet come from `__static_attributes__`, never from the search target.
 - Cache only parsed ASTs, never owners, resolved values or match results.
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.

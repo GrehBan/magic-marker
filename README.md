@@ -117,7 +117,11 @@ assert Field.usre != Field.user  # a misspelling is just another marker
 Names that start with `_` always raise `AttributeError`. Two names are real
 attributes of marker instances and cannot continue a path: `name`, so that
 `Field("a").name` is the string `"a"`, and the `exists` method. A class with
-`paths` cannot declare `exists` at all.
+`paths` cannot declare `exists` at all. A class also finds what `type` defines,
+so `Field.mro` is a method, and a declared path cannot start with `mro`.
+
+A child marker is built as `cls(name)`. If a subclass takes more arguments, give
+them defaults: a child does not inherit the values of its parent.
 
 ### Equality
 
@@ -260,8 +264,8 @@ assert find_fields(User, Field.required) == ["id", "name"]
 ```
 
 Inherited attributes come first, in declaration order. A redeclared attribute
-is judged by its latest annotation, and each annotation is read with the names
-of the class that declares it. `ClassVar` attributes are included; filter them
+is judged only by its latest annotation, and each annotation is read with the
+names of the class that declares it. `ClassVar` attributes are included; filter them
 with `is_classvar` if you need instance fields only.
 
 ### Dataclasses
@@ -316,7 +320,9 @@ assert find_fields(User, Field.secret) == ["password"]
 ```
 
 The module does not import pydantic, so the library still has no runtime
-dependencies. The names follow `model_fields`, so `ClassVar` attributes are not
+dependencies. Use pydantic 2.12 or newer, the first to support Python 3.14.
+A field that pydantic could not resolve is read with the names of the class that
+declares it. The names follow `model_fields`, so `ClassVar` attributes are not
 included. Pydantic evaluates annotations itself, including strings, so the
 promise not to execute them does not cover models.
 
@@ -385,6 +391,9 @@ A string is parsed with `ast.parse(..., mode="eval")` and never evaluated.
   so a marker class must be visible from `owner`.
 - A dotted path may start from a marker class or from a variable holding a
   marker. An undeclared path raises `UnknownMarkerError`.
+- A path through an attribute that the methods of a marker class assign, such as
+  `self.default`, is not a marker. Attributes added in other ways are not seen
+  inside a string.
 - A string stored as a class attribute is a field default, not an alias. Use a
   module-level string or a `type` statement for aliases.
 - Calls and other expressions in metadata positions are opaque, and `Literal`
@@ -400,7 +409,7 @@ Following a PEP 695 alias evaluates its lazy definition, which does run code.
 uv sync --dev
 uv run ruff format .
 uv run ruff check .
-uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py
+uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py tests/test_typing.py
 uv run lint-imports
 ```
 
