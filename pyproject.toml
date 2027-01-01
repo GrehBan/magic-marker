@@ -75,7 +75,6 @@ exclude = [
     "dist",
     "venv",
     ".venv",
-    "docs",
     "dev",
     "scripts",
     "*.egg-info",
@@ -124,6 +123,8 @@ only-include = [
     "src/magic_marker",
     "pyproject.toml",
     "README.md",
+    "CHANGELOG.md",
+    "docs",
     ".python-version",
     "uv.lock",
 ]

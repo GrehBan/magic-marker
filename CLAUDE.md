@@ -23,8 +23,8 @@ uv run --isolated --no-default-groups --group test --with pydantic -p 3.13 pytes
 
 - The `test` group holds pytest, its plugins and hypothesis; `dev` includes it, so `uv sync` installs both.
 - Keep the code valid on 3.13: no `sentinel` builtin, and `annotationlib` only behind the version check in `_compat.py`. Tests that need lazy annotations are skipped below 3.14.
-- `ruff format .` also reformats the Python code blocks in `README.md`.
-- `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
+- `ruff format .` also reformats the Python code blocks in `README.md` and `docs`.
+- `tests/test_docs.py` runs every `python` block in `README.md` and `docs/*.md` in its own fresh module, so each block needs its own imports and definitions. It also checks the links between the pages, and that both indexes (`README.md`, `docs/README.md`) list every page.
 - `import-linter` enforces the layers, each importing only what is below it: `dataclasses.py` and `pydantic.py` (not each other), `introspection`, `_shortcut`, `_walk`, `_expression`, `marker`, `_names`, `_compat`. `Marker.exists` needs the search from above, so `introspection` puts it into `Exists.search`.
 
 - `.github/workflows/ci.yml` runs these checks on Python 3.13, 3.14 and 3.15. Change it together with this list; actions are pinned by commit SHA.
@@ -93,4 +93,4 @@ Inspecting a string annotation has no side effects. Keep these when changing the
 
 Ruff enforces a 79-character line length, Google-style docstrings and a McCabe limit of 10. `UP040` and `UP046` are ignored. mypy is strict about untyped definitions and generics.
 
-`README.md` documents the public API with examples, so update it when that API changes. Record what a user notices under `Unreleased` in `CHANGELOG.md`; a release moves it under the version of `pyproject.toml`, and `uv lock` follows. The package is not on PyPI, where the name belongs to another project.
+`README.md` is a short overview, and `docs` documents everything: update `docs/api.md` and the page of the topic when the public API changes, `docs/architecture.md` and `docs/design.md` when the inner workings do, `docs/limits.md` when a limit comes or goes. The numbers in `docs/performance.md` and `docs/quality.md` belong to one day and version, so measure a whole table again rather than one row. Record what a user notices under `Unreleased` in `CHANGELOG.md`; a release moves it under the version of `pyproject.toml`, and `uv lock` follows. The package is not on PyPI, where the name belongs to another project.
