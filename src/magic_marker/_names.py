@@ -30,6 +30,26 @@ class AnnotationTooComplexError(ValueError):
     """Raised when a string annotation is too deeply nested to read."""
 
 
+class UnresolvedAnnotationError(LookupError):
+    """Raised by a strict search that could not read a part of an annotation.
+
+    Attributes:
+        parts: The source of each part that was not read.
+        field: The class and the attribute, if the search knows them.
+    """
+
+    def __init__(self, parts: tuple[str, ...], field: str = "") -> None:
+        """Name the parts and the field in the message."""
+        super().__init__(parts, field)
+        self.parts = parts
+        self.field = field
+
+    def __str__(self) -> str:
+        """Return a message for people."""
+        place = f"{self.field}: " if self.field else ""
+        return f"{place}cannot resolve {', '.join(map(repr, self.parts))}"
+
+
 @lru_cache(maxsize=512)
 def parse(source: str) -> ast.expr | None:
     """Parse an annotation, ``None`` if it is not an expression.
@@ -71,29 +91,35 @@ _EMPTY: Mapping[str, object] = {}
 class Namespace:
     """Find names as the body of a class sees them.
 
-    The namespace of the class and its module come first, then inherited
-    attributes. The module of a base class is used only if that base has
-    annotations.
+    The namespace of the class, its type parameters and its module come first,
+    then inherited attributes. The module of a base class is used only if that
+    base has annotations.
     """
 
-    __slots__ = ("_bases", "_module", "_names", "_owner")
+    __slots__ = ("_bases", "_module", "_names", "_parameters", "owner")
 
     def __init__(self, owner: type) -> None:
         """Look at ``owner`` and its bases only when names need it."""
-        self._owner = owner
+        self.owner = owner
         self._names: Mapping[str, object] | None = None
+        self._parameters = _EMPTY
         self._module = _EMPTY
         self._bases: list[tuple[Mapping[str, object], bool]] | None = None
 
     def lookup(self, name: str) -> tuple[object, bool]:
         """Return a value or ``MISSING``, and whether a module holds it."""
         if self._names is None:
-            owner = self._owner
+            owner = self.owner
             self._names = vars(owner)
+            parameters = self._names.get("__type_params__")
+            if isinstance(parameters, tuple) and parameters:
+                self._parameters = {p.__name__: p for p in parameters}
             module = sys.modules.get(owner.__module__)
             self._module = _EMPTY if module is None else vars(module)
         if name in self._names:
             return self._names[name], False
+        if name in self._parameters:
+            return self._parameters[name], True
         if name in self._module:
             return self._module[name], True
         if self._bases is None:
@@ -109,9 +135,9 @@ class Namespace:
         Each comes with whether it is that of a module.
         """
         found: list[tuple[Mapping[str, object], bool]] = []
-        modules = {self._owner.__module__}
+        modules = {self.owner.__module__}
         # ``object`` is skipped so that builtins are never found through it.
-        for cls in self._owner.__mro__[1:-1]:
+        for cls in self.owner.__mro__[1:-1]:
             names = vars(cls)
             found.append((names, False))
             if cls.__module__ not in modules and (
@@ -122,6 +148,21 @@ class Namespace:
                 if module is not None:
                     found.append((vars(module), True))
         return found
+
+
+class ModuleNamespace:
+    """Find names in one module only, where a text says it belongs."""
+
+    __slots__ = ("_names",)
+
+    def __init__(self, module: str | None) -> None:
+        """Read nothing from a module that is not loaded."""
+        loaded = sys.modules.get(module) if module else None
+        self._names = _EMPTY if loaded is None else vars(loaded)
+
+    def lookup(self, name: str) -> tuple[object, bool]:
+        """Return a value or ``MISSING``, and whether a module holds it."""
+        return self._names.get(name, MISSING), True
 
 
 def member(container: object, name: str) -> tuple[object, bool]:

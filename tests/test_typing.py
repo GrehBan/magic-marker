@@ -41,8 +41,8 @@ def test_configured_marker_keeps_its_class() -> None:
 
 def test_class_compares_with_a_marker() -> None:
     """Strict equality of mypy accepts the comparison."""
-    assert Limited == Marker("Limited")
-    assert Marker("Limited") == Limited
+    assert Limited == Limited()
+    assert Limited() == Limited
 
 
 def test_exists_is_a_search_on_instances_and_classes() -> None:

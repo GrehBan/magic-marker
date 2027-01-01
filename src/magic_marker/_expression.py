@@ -6,10 +6,10 @@ evaluate them. Everything else is ``MISSING``.
 """
 
 import ast
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import partial
 from types import FunctionType
-from typing import Final, cast
+from typing import Final, ForwardRef, cast
 
 from magic_marker._names import (
     MISSING,
@@ -17,7 +17,7 @@ from magic_marker._names import (
     class_member,
     member,
 )
-from magic_marker.marker import Marker, marker_key, same_key, same_marker
+from magic_marker.marker import Marker, marker_key, same_key
 
 type Lookup = Callable[[str], object]
 
@@ -28,27 +28,37 @@ _CONSTANTS = frozenset((str, bytes, int, float, complex, bool))
 _CHILD: Final = object()
 
 
+_NO_FIELDS: Mapping[str | None, object] = {}
+
+
 class _Written:
     """A marker that a string describes and that was not created."""
 
-    __slots__ = ("cls", "make", "name")
+    __slots__ = ("cls", "fields", "make", "name", "node")
 
     def __init__(
         self,
         cls: type[Marker],
         name: str | None,
         make: Callable[[], object] | None,
+        fields: Mapping[str | None, object] = _NO_FIELDS,
     ) -> None:
-        """Take ``make`` to create it, if the string leaves nothing unknown."""
+        """Take ``make`` to create it, if the string leaves nothing unknown.
+
+        ``fields`` are those that calls set, ``None`` if there are unknown
+        ones.
+        """
         self.cls = cls
         self.name = name
         self.make = make
+        self.fields = fields
+        self.node: ast.expr | None = None
 
 
 class _Display:
     """A list, tuple, set or dictionary written in a string."""
 
-    __slots__ = ("build", "items")
+    __slots__ = ("build", "items", "node")
 
     def __init__(
         self, build: Callable[[list[object]], object], items: list[object]
@@ -56,24 +66,90 @@ class _Display:
         """Take what makes the object from its items."""
         self.build = build
         self.items = items
+        self.node: ast.expr | None = None
+
+
+class _Unread:
+    """An expression whose value only evaluating the string would tell."""
+
+    __slots__ = ("lookup", "node")
+
+    def __init__(self, node: ast.expr, lookup: Lookup) -> None:
+        """Keep what is needed to say what it may be."""
+        self.node = node
+        self.lookup = lookup
 
 
 def read_metadata(nodes: Iterable[ast.expr], lookup: Lookup) -> list[object]:
-    """Read metadata expressions, leaving out what is unknown.
+    """Read metadata expressions.
 
     Returns:
-        Live objects, and stand-ins for what the string would create. Compare
-        them with ``is_same_metadata`` and create them with ``make_metadata``.
+        Live objects, and stand-ins for what the string would create or what
+        is unknown. Compare them with ``is_same_metadata``, create them with
+        ``make_metadata`` and ask about the unknown with ``unread_source``.
 
     Raises:
         AnnotationTooComplexError: An expression is nested too deeply.
         TypeError: A marker does not accept the arguments of a call.
         UnknownMarkerError: A marker class does not declare a path.
     """
+    found: list[object] = []
     try:
-        return [v for v in _items(nodes, lookup) if v is not MISSING]
+        for node in nodes:
+            for value in _items((node,), lookup):
+                if value is MISSING:
+                    found.append(_Unread(node, lookup))
+                    continue
+                if isinstance(value, (_Written, _Display)):
+                    value.node = node
+                found.append(value)
     except RecursionError as error:
         raise AnnotationTooComplexError(str(error)) from error
+    return found
+
+
+def unread_source(value: object, *, extract: bool) -> str | None:
+    """Return the source of a value if it leaves the answer open.
+
+    A search needs to know only which marker is there, and the instances that
+    other classes make are none. An extraction needs the object itself.
+    """
+    if isinstance(value, ForwardRef):
+        # Python 3.14 puts it in place of a name that does not exist.
+        return value.__forward_arg__
+    if isinstance(value, _Unread):
+        if not extract and _makes_no_marker(value):
+            return None
+    elif (
+        not extract
+        or not isinstance(value, (_Written, _Display))
+        or _is_known(value)
+    ):
+        return None
+    return _unparse(cast("ast.expr", value.node))
+
+
+def type_source(value: object) -> str:
+    """Return the text of a type that a walk could not read."""
+    if isinstance(value, str):
+        return value
+    return _unparse(cast("ast.expr", value))
+
+
+def _unparse(node: ast.expr) -> str:
+    """Return the source of a syntax tree."""
+    try:
+        return ast.unparse(node)
+    except RecursionError as error:
+        raise AnnotationTooComplexError(str(error)) from error
+
+
+def _makes_no_marker(value: _Unread) -> bool:
+    """Check for a call of a class that has nothing to do with markers."""
+    if not isinstance(value.node, ast.Call):
+        return False
+    cls = _read(value.node.func, value.lookup)
+    return isinstance(cls, type) and not issubclass(cls, Marker)
 
 
 def make_metadata(values: Iterable[object]) -> tuple[object, ...]:
@@ -93,13 +169,11 @@ def is_same_metadata(item: object, target: object) -> bool:
     if item is target:
         return True
     if isinstance(item, _Written):
-        if item.name is None:
-            return same_marker(item.cls, target)
         return same_key((item.cls, item.name), marker_key(target))
     if type(item) in _CONSTANTS:
         # Equal constants need not be one object.
         return type(item) is type(target) and item == target
-    return same_marker(item, target)
+    return same_key(marker_key(item), marker_key(target))
 
 
 def _items(nodes: Iterable[ast.expr], lookup: Lookup) -> Iterator[object]:
@@ -183,7 +257,7 @@ def _is_known(value: object) -> bool:
         return value.make is not None
     if isinstance(value, _Display):
         return all(map(_is_known, value.items))
-    return value is not MISSING
+    return value is not MISSING and not isinstance(value, _Unread)
 
 
 def _make(value: object) -> object:
@@ -234,7 +308,13 @@ def _call(value: object, call: ast.Call, lookup: Lookup) -> object:
     if any(argument is not MISSING for argument in arguments):
         raise TypeError("Only keyword arguments are allowed")
     _check_fields(value, cls, keywords)
-    return _Written(cls, _marker_name(value), make)
+    fields: dict[str | None, object] = {}
+    if isinstance(value, _Written):
+        fields.update(value.fields)
+    elif isinstance(value, Marker):
+        fields.update(value._fields().items())
+    fields.update(keywords)
+    return _Written(cls, _marker_name(value), make, fields)
 
 
 def _make_call(
@@ -267,18 +347,32 @@ def _construct(
     else:
         # ``**options`` may contain the name.
         name = MISSING if None in keywords else None
+    given = {k: v for k, v in keywords.items() if k != parameter}
     if init is vars(Marker)["__init__"]:
         if any(argument is not MISSING for argument in arguments[1:]):
             raise TypeError("only the name of a marker is positional")
-        _check_fields(cls, cls, (k for k in keywords if k != parameter))
+        _check_fields(cls, cls, given)
+    fields = _construct_fields(init, given)
     if name is None:
         if cls is Marker:
             raise TypeError("Marker needs a name")
-        return _Written(cls, None, make)
+        return _Written(cls, None, make, fields)
     if not isinstance(name, str):
         return MISSING
     cls._check_path(name)
-    return _Written(cls, name, make)
+    return _Written(cls, name, make, fields)
+
+
+def _construct_fields(
+    init: object, keywords: dict[str | None, object]
+) -> Mapping[str | None, object]:
+    """Return the fields that a constructor sets.
+
+    What another constructor does with its arguments is unknown.
+    """
+    if init is vars(Marker)["__init__"]:
+        return keywords
+    return {None: MISSING}
 
 
 def _first_parameter(init: object) -> str | None:
@@ -328,12 +422,13 @@ def _attributes(value: object, names: list[str]) -> object:
         elif name.startswith("_"):
             return MISSING
         elif child:
-            found = _unmade_attribute(cls, name)
+            found = _unmade_attribute(cls, name, _child_fields(cls))
         else:
             found = _marker_attribute(value, cls, name)
         if found is MISSING:
             return MISSING
         if found is _CHILD:
+            cls._check_has_value(name)  # type: ignore[union-attr]
             child.append(name)
         else:
             value, child = found, []
@@ -349,7 +444,7 @@ def _attributes(value: object, names: list[str]) -> object:
 def _marker_attribute(value: object, cls: type[Marker], name: str) -> object:
     """Read an attribute of a marker or of a marker class."""
     if isinstance(value, _Written):
-        return _unmade_attribute(cls, name)
+        return _unmade_attribute(cls, name, value.fields)
     if isinstance(value, Marker) and name in vars(value):
         return vars(value)[name]
     found = class_member(cls, name)
@@ -361,9 +456,22 @@ def _marker_attribute(value: object, cls: type[Marker], name: str) -> object:
     return _CHILD
 
 
-def _unmade_attribute(cls: type[Marker], name: str) -> object:
+def _child_fields(cls: type[Marker]) -> Mapping[str | None, object]:
+    """Return the fields of a child marker, which is made from its name."""
+    return _construct_fields(class_member(cls, "__init__"), {})
+
+
+def _unmade_attribute(
+    cls: type[Marker], name: str, fields: Mapping[str | None, object]
+) -> object:
     """Read an attribute of a marker whose constructor has not run."""
+    if name in fields:
+        value = fields[name]
+        # A stand-in would be a new object each time it is read.
+        return MISSING if isinstance(value, _Display) else value
     if _assigns(cls, name):
+        return MISSING
+    if None in fields and cls._declares_field(name):
         return MISSING
     found = class_member(cls, name)
     return _CHILD if found is MISSING else _plain(found, False, bound=True)

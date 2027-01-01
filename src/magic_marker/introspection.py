@@ -18,18 +18,28 @@ from typing import (
 )
 
 from magic_marker._compat import class_annotations
-from magic_marker._expression import is_same_metadata, make_metadata
+from magic_marker._expression import (
+    is_same_metadata,
+    make_metadata,
+    type_source,
+    unread_source,
+)
 from magic_marker._names import (
     MISSING,
     AnnotationTooComplexError,
     Namespace,
+    UnresolvedAnnotationError,
     name_parts,
     parse,
 )
 from magic_marker._walk import (
+    ALIAS,
     META,
     NO_NAMES,
+    UNREAD,
+    AnyNamespace,
     forward_names,
+    forward_namespace,
     is_type_value,
     resolve_type,
     subscript_arguments,
@@ -38,6 +48,7 @@ from magic_marker._walk import (
 
 __all__ = [
     "AnnotationTooComplexError",
+    "UnresolvedAnnotationError",
     "find_fields",
     "find_in_mapping",
     "get_field_annotations",
@@ -52,7 +63,12 @@ type AnnotatedField = tuple[str, object, type]
 
 
 def has_metadata(
-    annotation: object, target: object, owner: type, *, shallow: bool = False
+    annotation: object,
+    target: object,
+    owner: type,
+    *,
+    shallow: bool = False,
+    strict: bool = False,
 ) -> bool:
     """Find metadata or a PEP 695 alias in an annotation.
 
@@ -67,6 +83,9 @@ def has_metadata(
         owner: Class whose namespace is used for string name resolution.
         shallow: Stay out of containers such as ``list``, ``dict`` and
             ``Callable``.
+        strict: Raise an error if the target was not found and a part of the
+            annotation could not be read: an unknown name, text that is not an
+            expression, or code that may make a marker.
 
     Returns:
         Whether the target metadata was found.
@@ -76,12 +95,17 @@ def has_metadata(
         TypeError: A string calls a marker with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return _contains(annotation, target, Namespace(owner), shallow)
+    return _contains(annotation, target, Namespace(owner), shallow, strict)
 
 
 def get_metadata(
-    annotation: object, owner: type, *, shallow: bool = False
+    annotation: object,
+    owner: type,
+    *,
+    shallow: bool = False,
+    strict: bool = False,
 ) -> tuple[object, ...]:
     """Return the ``Annotated`` metadata found in an annotation.
 
@@ -95,6 +119,8 @@ def get_metadata(
         owner: Class whose namespace is used for string name resolution.
         shallow: Stay out of containers such as ``list``, ``dict`` and
             ``Callable``.
+        strict: Raise an error for what could not be read and would be left
+            out: an unknown name, text that is not an expression, or code.
 
     Returns:
         Metadata from left to right, the inner ``Annotated`` first. Items may
@@ -105,8 +131,9 @@ def get_metadata(
         TypeError: A string calls a marker with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return _extract(annotation, Namespace(owner), shallow)
+    return _extract(annotation, Namespace(owner), shallow, strict)
 
 
 def find_in_mapping(
@@ -115,6 +142,7 @@ def find_in_mapping(
     owner: type,
     *,
     shallow: bool = False,
+    strict: bool = False,
 ) -> list[str]:
     """Find the names in a mapping whose annotations carry metadata.
 
@@ -123,6 +151,9 @@ def find_in_mapping(
         target: Metadata or alias to find.
         owner: Class whose namespace is used for string name resolution.
         shallow: Stay out of containers, as in ``has_metadata``.
+        strict: Raise an error if the target was not found and a part of the
+            annotation could not be read: an unknown name, text that is not an
+            expression, or code that may make a marker.
 
     Returns:
         Matching names in the order of the mapping.
@@ -132,13 +163,18 @@ def find_in_mapping(
         TypeError: A string calls a marker with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
     fields = ((name, value, owner) for name, value in annotations.items())
-    return search_fields(fields, target, shallow)
+    return search_fields(fields, target, shallow, strict)
 
 
 def find_fields(
-    cls: type, target: object, *, shallow: bool = False
+    cls: type,
+    target: object,
+    *,
+    shallow: bool = False,
+    strict: bool = False,
 ) -> list[str]:
     """Find the annotated attributes of a class that carry metadata.
 
@@ -151,6 +187,9 @@ def find_fields(
         cls: Class whose annotations are searched.
         target: Metadata or alias to find.
         shallow: Stay out of containers, as in ``has_metadata``.
+        strict: Raise an error if the target was not found and a part of the
+            annotation could not be read: an unknown name, text that is not an
+            expression, or code that may make a marker.
 
     Returns:
         Attribute names, base class attributes first, in declaration order.
@@ -161,12 +200,13 @@ def find_fields(
             arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return search_fields(class_fields(cls), target, shallow)
+    return search_fields(class_fields(cls), target, shallow, strict)
 
 
 def get_field_metadata(
-    cls: type, *, shallow: bool = False
+    cls: type, *, shallow: bool = False, strict: bool = False
 ) -> dict[str, tuple[object, ...]]:
     """Return the metadata of every annotated attribute of a class.
 
@@ -176,6 +216,8 @@ def get_field_metadata(
     Args:
         cls: Class whose annotations are read.
         shallow: Stay out of containers, as in ``has_metadata``.
+        strict: Raise an error for what could not be read and would be left
+            out: an unknown name, text that is not an expression, or code.
 
     Returns:
         Metadata by attribute name, empty for an attribute without any.
@@ -186,8 +228,9 @@ def get_field_metadata(
             arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return read_fields(class_fields(cls), shallow)
+    return read_fields(class_fields(cls), shallow, strict)
 
 
 def get_field_annotations(cls: type) -> dict[str, object]:
@@ -219,7 +262,7 @@ def is_classvar(annotation: object, owner: type) -> bool:
     Raises:
         AnnotationTooComplexError: A string annotation is nested too deeply.
     """
-    namespace: Namespace | None = None
+    namespace: AnyNamespace | None = None
     names = NO_NAMES
     seen: tuple[str, ...] = ()
     while annotation is not ClassVar:
@@ -235,6 +278,7 @@ def is_classvar(annotation: object, owner: type) -> bool:
             annotation = _outer_type(parse(annotation), namespace, names)
         elif isinstance(annotation, ForwardRef):
             names = forward_names(annotation)
+            namespace = forward_namespace(annotation) or namespace
             annotation = annotation.__forward_arg__
         else:
             # Unlike ``getattr``, this runs no code of a foreign object.
@@ -247,7 +291,7 @@ def is_classvar(annotation: object, owner: type) -> bool:
 
 def _outer_type(
     node: ast.expr | None,
-    namespace: Namespace,
+    namespace: AnyNamespace,
     names: Mapping[str, object],
 ) -> object:
     """Return what the outermost part of a string annotation stands for."""
@@ -260,31 +304,48 @@ def _outer_type(
             break
         value, in_module = resolve_type(parts, namespace, names)
         if value is Annotated and subscript:
-            node = subscript_arguments(subscript)[0]
+            node = next(iter(subscript_arguments(subscript)), None)
             continue
         return value if is_type_value(value, in_module) else MISSING
     return MISSING
 
 
 def search_fields(
-    fields: Iterable[AnnotatedField], target: object, shallow: bool
+    fields: Iterable[AnnotatedField],
+    target: object,
+    shallow: bool,
+    strict: bool,
 ) -> list[str]:
     """Return the names of the fields that carry ``target``."""
-    return [
-        name
-        for name, annotation, namespace in _with_namespaces(fields)
-        if _contains(annotation, target, namespace, shallow)
-    ]
+    found: list[str] = []
+    for name, annotation, namespace in _with_namespaces(fields):
+        try:
+            if _contains(annotation, target, namespace, shallow, strict):
+                found.append(name)
+        except UnresolvedAnnotationError as error:
+            raise _in_field(error, name, namespace) from None
+    return found
 
 
 def read_fields(
-    fields: Iterable[AnnotatedField], shallow: bool
+    fields: Iterable[AnnotatedField], shallow: bool, strict: bool
 ) -> dict[str, tuple[object, ...]]:
     """Return the metadata of each field."""
-    return {
-        name: _extract(annotation, namespace, shallow)
-        for name, annotation, namespace in _with_namespaces(fields)
-    }
+    found: dict[str, tuple[object, ...]] = {}
+    for name, annotation, namespace in _with_namespaces(fields):
+        try:
+            found[name] = _extract(annotation, namespace, shallow, strict)
+        except UnresolvedAnnotationError as error:
+            raise _in_field(error, name, namespace) from None
+    return found
+
+
+def _in_field(
+    error: UnresolvedAnnotationError, name: str, namespace: Namespace
+) -> UnresolvedAnnotationError:
+    """Return the same error with the place where it happened."""
+    place = f"{namespace.owner.__qualname__}.{name}"
+    return UnresolvedAnnotationError(error.parts, place)
 
 
 def _with_namespaces(
@@ -300,27 +361,54 @@ def _with_namespaces(
 
 
 def _contains(
-    annotation: object, target: object, namespace: Namespace, shallow: bool
+    annotation: object,
+    target: object,
+    namespace: Namespace,
+    shallow: bool,
+    strict: bool,
 ) -> bool:
     """Search one annotation."""
     # Most annotations are classes, which carry nothing.
-    return not isinstance(annotation, type) and any(
-        is_same_metadata(value, target) if kind is META else value is target
-        for kind, value in walk(annotation, namespace, shallow)
-    )
+    if isinstance(annotation, type):
+        return False
+    unread: list[tuple[str, object]] = []
+    for kind, value in walk(annotation, namespace, shallow):
+        if kind is META:
+            if is_same_metadata(value, target):
+                return True
+        elif value is target and kind is ALIAS:
+            return True
+        if strict:
+            unread.append((kind, value))
+    _check_read(unread, extract=False)
+    return False
 
 
 def _extract(
-    annotation: object, namespace: Namespace, shallow: bool
+    annotation: object, namespace: Namespace, shallow: bool, strict: bool
 ) -> tuple[object, ...]:
     """Read the metadata of one annotation."""
     if isinstance(annotation, type):
         return ()
-    return make_metadata(
-        value
-        for kind, value in walk(annotation, namespace, shallow)
-        if kind is META
-    )
+    found = list(walk(annotation, namespace, shallow))
+    if strict:
+        _check_read(found, extract=True)
+    return make_metadata(value for kind, value in found if kind is META)
+
+
+def _check_read(found: Iterable[tuple[str, object]], *, extract: bool) -> None:
+    """Raise ``UnresolvedAnnotationError`` for what a walk did not read."""
+    parts: dict[str, None] = {}
+    for kind, value in found:
+        text = None
+        if kind is META:
+            text = unread_source(value, extract=extract)
+        elif kind is UNREAD:
+            text = type_source(value)
+        if text is not None:
+            parts[text] = None
+    if parts:
+        raise UnresolvedAnnotationError(tuple(parts))
 
 
 def class_fields(cls: type) -> list[AnnotatedField]:
@@ -339,7 +427,26 @@ def class_fields(cls: type) -> list[AnnotatedField]:
         for base in cls.__mro__[-2::-1]
         for name, annotation in class_annotations(base).items()
     }
+    for name, base in _typed_dict_owners(cls).items():
+        if name in declared:
+            declared[name] = (name, declared[name][1], base)
     return list(declared.values())
+
+
+def _typed_dict_owners(cls: type) -> dict[str, type]:
+    """Tell where a ``TypedDict`` got its inherited keys from.
+
+    Its bases are not in the MRO, and it has a copy of their annotations.
+    """
+    owners: dict[str, type] = {}
+    if "__required_keys__" not in vars(cls):
+        return owners
+    for base in vars(cls).get("__orig_bases__", ()):
+        origin = get_origin(base) or base
+        if isinstance(origin, type) and "__required_keys__" in vars(origin):
+            owners |= dict.fromkeys(class_annotations(origin), origin)
+            owners |= _typed_dict_owners(origin)
+    return owners
 
 
 def check_class(cls: object) -> None:

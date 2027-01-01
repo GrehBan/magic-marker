@@ -7,10 +7,12 @@ defined, so reading them needs no special format.
 
 import sys
 from collections.abc import Mapping
+from typing import TypeAliasType
 
 if sys.version_info >= (3, 14):
     from annotationlib import (
         Format,
+        call_evaluate_function,
         get_annotate_from_class_namespace,
         get_annotations,
     )
@@ -23,6 +25,12 @@ if sys.version_info >= (3, 14):
         """Check a class dictionary for not yet evaluated annotations."""
         return get_annotate_from_class_namespace(namespace) is not None
 
+    def partial_alias_value(alias: TypeAliasType) -> object:
+        """Evaluate an alias with forward references for unknown names."""
+        return call_evaluate_function(
+            alias.evaluate_value, Format.FORWARDREF, owner=alias
+        )
+
 else:
     from inspect import get_annotations
 
@@ -33,3 +41,7 @@ else:
     def has_lazy_annotations(namespace: Mapping[str, object]) -> bool:
         """Report that annotations are never lazy on this version."""
         return False
+
+    def partial_alias_value(alias: TypeAliasType) -> object:
+        """Raise ``NameError``: there is no partial value here."""
+        return alias.__value__

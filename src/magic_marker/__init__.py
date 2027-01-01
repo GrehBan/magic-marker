@@ -2,6 +2,7 @@
 
 from magic_marker.introspection import (
     AnnotationTooComplexError,
+    UnresolvedAnnotationError,
     find_fields,
     find_in_mapping,
     get_field_annotations,
@@ -30,4 +31,5 @@ __all__ = [
     # Errors
     "UnknownMarkerError",
     "AnnotationTooComplexError",
+    "UnresolvedAnnotationError",
 ]

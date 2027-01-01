@@ -6,7 +6,9 @@ mypy cannot derive them from the constructor as Pyright does, see
     [tool.mypy]
     plugins = ["magic_marker.mypy_plugin"]
 
-Only mypy imports this module: the package does not depend on mypy.
+Only mypy imports this module: the package does not depend on mypy. The plugin
+uses internal API of mypy, so it works with the versions of the ``mypy`` extra
+only, and CI runs it on each minor version.
 """
 
 from collections.abc import Callable
@@ -16,8 +18,26 @@ from mypy.nodes import ARG_NAMED_OPT, ARG_STAR, ARG_STAR2
 from mypy.plugin import MethodSigContext, Plugin
 from mypy.typeops import type_object_type
 from mypy.types import CallableType, FunctionLike, Instance, get_proper_type
+from mypy.version import __version__
 
 _MARKER = "magic_marker.marker.Marker"
+
+# The major version of mypy. The ``mypy`` extra in ``pyproject.toml`` says the
+# same.
+_MAJOR = "2"
+
+
+def _check_version(version: str) -> None:
+    """Raise ``ImportError`` for a mypy with another internal API."""
+    if version.partition(".")[0] != _MAJOR:
+        raise ImportError(
+            f"it needs mypy {_MAJOR}.x and this is {version}, "
+            f"install magic-marker[mypy]"
+        )
+
+
+# At import, because mypy reports such an error in one line.
+_check_version(__version__)
 
 
 def _call_signature(ctx: MethodSigContext) -> FunctionLike:

@@ -1,14 +1,20 @@
 """Run mypy with the plugin over a module of marker calls."""
 
 import re
+import tomllib
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("mypy")
+# mypy loads plugins after its own modules, which import each other.
+import mypy.build  # noqa: F401
 from mypy import api
 
-SOURCE = Path(__file__).parents[1] / "src"
+from magic_marker.mypy_plugin import _check_version
+
+ROOT = Path(__file__).parents[1]
+SOURCE = ROOT / "src"
 
 # A line must have an error exactly if it ends with ``# E: <part of it>``.
 MODULE = """
@@ -144,3 +150,25 @@ def test_plugin_checks_calls(tmp_path: Path) -> None:
         for number, part in expected.items():
             assert part in found[number]
         module.write_text(MODULE + "\n")
+
+
+@pytest.mark.parametrize("version", ["2.0.0", "2.5.0", "2.10.0+dev.0123abc"])
+def test_supported_mypy(version: str) -> None:
+    """Every version 2 has the API that the plugin uses."""
+    _check_version(version)
+
+
+@pytest.mark.parametrize("version", ["1.20.2", "3.0.0", "20.0.0"])
+def test_unsupported_mypy(version: str) -> None:
+    """The reason is given, instead of an internal error of mypy."""
+    with pytest.raises(ImportError, match=r"needs mypy 2\.x") as caught:
+        _check_version(version)
+    assert version in str(caught.value)
+
+
+def test_extra_names_the_same_versions() -> None:
+    """Installers and the plugin agree on the range."""
+    with (ROOT / "pyproject.toml").open("rb") as file:
+        project = tomllib.load(file)["project"]
+
+    assert project["optional-dependencies"]["mypy"] == ["mypy>=2.0,<3"]

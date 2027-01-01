@@ -30,6 +30,12 @@ class Field(Marker):
     shared = Marker("shared")
 
 
+class Bare(Marker):
+    """A marker class with a field that has no default."""
+
+    size: int
+
+
 class Rated(Marker):
     """A marker class with its own constructor."""
 
@@ -113,6 +119,17 @@ EXPRESSIONS = [
     "Field.a.shared",
     "Field.a.shared.b",
     "Rated.rate",
+    "Field.a(size=3).size",
+    "Field.a(size=3)().size",
+    "Field(size=3).size",
+    "conf().size",
+    "conf(size=5).size",
+    "Field(size=3).a.size",
+    "Field.a(size=Field.b).size",
+    "Bare.a",
+    "Bare.a(size=3)",
+    "Bare('a', size=3)",
+    "Bare(size=3).size",
     # Other metadata.
     "5",
     "-5",
@@ -197,6 +214,9 @@ def test_string_means_the_same_as_live(expression: str) -> None:
         ("Closed('typo')", UnknownMarkerError),
         ("Closed('a').typo", UnknownMarkerError),
         ("Closed.a(size=Closed.typo)", UnknownMarkerError),
+        ("Bare.size", UnknownMarkerError),
+        ("Bare.a.size", UnknownMarkerError),
+        ("Bare(size=3).a.size", UnknownMarkerError),
         ("Field.a(typo=1)", TypeError),
         ("Field(typo=1)", TypeError),
         ("Field.a(exists=1)", TypeError),
@@ -244,6 +264,8 @@ class Custom(Marker):
         "Field.a.exists",
         "Field.a._hidden",
         "Rated.a.rate",
+        "Rated('a', 2).rate",
+        "Field.a(**options).size",
         "undefined",
         "undefined.a",
         "[Field.a for _ in range(1)]",

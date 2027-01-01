@@ -1,6 +1,10 @@
 """Tests for marker objects."""
 
-from typing import Annotated
+import copy
+import pickle
+from collections.abc import Callable
+from itertools import product
+from typing import Annotated, Any, ClassVar
 
 import pytest
 
@@ -251,7 +255,7 @@ def test_call_returns_a_configured_copy() -> None:
 
     assert (base.max_len, first.max_len, second.max_len) == (0, 1, 2)
     assert type(first) is Sized
-    assert repr(first) == "Sized('title')"
+    assert repr(first) == "Sized('title', max_len=1)"
     assert first != second
 
 
@@ -303,8 +307,8 @@ def test_call_of_a_class_makes_a_marker() -> None:
     assert Sized.__call__("title") == Sized.title
 
 
-def test_subclass_equals_the_marker_it_names() -> None:
-    """``class Secret(Marker)`` stands for ``Marker("Secret")``."""
+def test_class_is_not_a_marker_with_its_name() -> None:
+    """A class is a marker of its own, whatever its parent can name."""
 
     class Secret(Marker):
         pass
@@ -312,16 +316,38 @@ def test_subclass_equals_the_marker_it_names() -> None:
     class Strong(Secret):
         pass
 
-    assert Secret == Marker("Secret")
-    assert Marker("Secret") == Secret
-    assert hash(Secret) == hash(Marker("Secret"))
-    assert {Secret: 1}[Marker("Secret")] == 1
-    assert Secret != Marker("Other")
-    # The parent is the class of the marker.
-    assert Strong == Secret("Strong")
-    assert Strong != Marker("Strong")
+    assert Secret != Marker("Secret")
+    assert Marker("Secret") != Secret
     assert Secret != Secret("Secret")
+    assert Strong != Secret("Strong")
+    assert Strong != Secret
     assert Secret != "Secret"
+    assert len({Secret, Strong, Marker("Secret"), Secret("Strong")}) == 4
+
+
+def test_equality_is_transitive() -> None:
+    """The size of a set does not depend on the order of its items."""
+
+    def make() -> type[Marker]:
+        class Secret(Marker):
+            size: int = 0
+
+        return Secret
+
+    one, two = make(), make()
+    values = [
+        value
+        for cls in (one, two)
+        for value in (cls, cls(), cls(size=1), cls.a, cls.a(size=1))
+    ]
+    values += [Marker("Secret"), Marker("Secret.a"), Marker]
+
+    for a, b, c in product(values, repeat=3):
+        assert (a == b) is (b == a)
+        assert a != b or hash(a) == hash(b)
+        assert not (a == b and b == c) or a == c
+    backwards = list(reversed(values))
+    assert len(set(values)) == len(set(backwards)) == 11
 
 
 def test_classes_are_equal_only_to_themselves() -> None:
@@ -342,28 +368,25 @@ def test_classes_are_equal_only_to_themselves() -> None:
     assert len({Marker, Marker("Marker")}) == 2
 
 
-def test_subclass_equality_covers_the_fields() -> None:
-    """A class stands for the marker as its parent would build it."""
+def test_class_equality_covers_the_fields() -> None:
+    """A class equals the marker that it makes without arguments."""
 
     class Rated(Marker):
-        def __init__(self, marker_name: str, rate: int = 0) -> None:
+        def __init__(
+            self, marker_name: str | None = None, rate: int = 0
+        ) -> None:
             super().__init__(marker_name)
             self.rate = rate
 
-    class Child(Rated):
-        pass
-
     class Strict(Marker):
-        def __init__(self, marker_name: str, rate: int) -> None:
+        def __init__(self, marker_name: str | None, rate: int) -> None:
             super().__init__(marker_name)
 
-    class Item(Strict):
-        pass
-
-    assert Child == Rated("Child")
-    assert Child != Rated("Child", 5)
-    # ``Strict("Item")`` cannot be built, so nothing is equal to it.
-    assert Item != Strict("Item", 1)
+    assert Rated == Rated()
+    assert Rated != Rated(rate=5)
+    assert Rated != Rated("Rated")
+    # ``Strict()`` cannot be made, so nothing is equal to the class.
+    assert Strict != Strict(None, 1)
 
 
 def test_children_of_a_subclass_keep_their_names() -> None:
@@ -386,8 +409,8 @@ class Holder:
 def test_exists_on_a_class_searches_for_the_class() -> None:
     """A class and its own markers are different targets."""
     assert Secret.exists(Annotated[int, Secret], Holder)
-    assert Secret.exists(Annotated[int, Marker("Secret")], Holder)
-    assert Marker("Secret").exists(Annotated[int, Secret], Holder)
+    assert not Secret.exists(Annotated[int, Marker("Secret")], Holder)
+    assert not Marker("Secret").exists(Annotated[int, Secret], Holder)
     assert not Secret.exists(Annotated[int, Secret.key], Holder)
     assert not Secret.key.exists(Annotated[int, Secret], Holder)
 
@@ -414,24 +437,22 @@ def test_exists_requires_an_owner() -> None:
 
 
 def test_class_without_a_name_is_configured() -> None:
-    """``Sized(...)`` configures the marker that the class stands for."""
+    """``Sized(...)`` configures the marker that the class is."""
     configured = Sized(max_len=5)
 
     assert configured.max_len == 5
     assert Sized.max_len == 0
-    assert repr(configured) == "Sized()"
+    assert repr(configured) == "Sized(max_len=5)"
     assert configured(max_len=6) == Sized(max_len=6)
     assert configured.exists(Annotated[int, Sized], Holder)
 
 
 def test_class_without_fields_equals_the_class() -> None:
-    """All three forms of one marker are equal and hash alike."""
-    forms = [Sized, Sized(), Marker("Sized")]
-
-    assert all(one == other for one in forms for other in forms)
-    assert len(set(forms)) == 1
-    assert Sized(max_len=5) not in forms
-    assert Sized("Sized") not in forms
+    """Both forms of one marker are equal and hash alike."""
+    assert Sized == Sized()
+    assert Sized() == Sized
+    assert {Sized: 1}[Sized()] == 1
+    assert Sized != Sized(max_len=5)
 
 
 def test_named_marker_takes_fields_at_once() -> None:
@@ -447,7 +468,7 @@ def test_constructor_rejects_what_is_not_a_field(keyword: str) -> None:
 
 
 def test_marker_itself_needs_a_name() -> None:
-    """``Marker`` stands for nothing."""
+    """``Marker`` is the base of markers and not one itself."""
     with pytest.raises(TypeError, match="needs a name"):
         Marker()
 
@@ -462,3 +483,173 @@ def test_closed_class_can_be_configured() -> None:
     assert Limit(value=3).upper == Limit.upper
     with pytest.raises(UnknownMarkerError):
         _ = Limit(value=3).lower
+
+
+class Bare(Marker):
+    """A marker class with a field that has no default."""
+
+    size: int
+    unit: str = ""
+    _hidden: int
+
+
+def test_field_without_a_default_can_be_set() -> None:
+    """The annotation alone declares the field."""
+    assert Bare.a(size=1).size == 1
+    assert Bare("a", size=1) == Bare.a(size=1)
+    assert Bare(size=1)(unit="m").size == 1
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        Bare.a(_hidden=1)
+
+
+@pytest.mark.parametrize(
+    "access",
+    [lambda: Bare.size, lambda: Bare.a.size, lambda: Bare.a(unit="m").b.size],
+)
+def test_field_without_a_value_is_not_a_path(
+    access: Callable[[], object],
+) -> None:
+    """Reading it used to make a child marker silently."""
+    with pytest.raises(UnknownMarkerError, match="without a value"):
+        access()
+
+
+def test_field_without_a_default_in_subclasses() -> None:
+    """A subclass inherits the field or gives it a value."""
+
+    class Kept(Bare):
+        pass
+
+    class Given(Bare):
+        size = 5
+
+    assert Kept.a(size=2).size == 2
+    with pytest.raises(UnknownMarkerError):
+        _ = Kept.a.size
+    assert Given.a.size == 5
+    with pytest.raises(ValueError, match="already in use"):
+
+        class Broken(Bare, paths=("size",)):
+            pass
+
+
+def test_slot_without_a_value_is_not_a_path() -> None:
+    """A slot is an attribute of the class, but holds nothing yet."""
+
+    class Slotted(Marker):
+        __slots__ = ("unit",)
+        unit: str
+
+    assert Slotted.a(unit="m").unit == "m"
+    with pytest.raises(UnknownMarkerError):
+        _ = Slotted.a.unit
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [Sized.title, Sized.title(max_len=1), Sized(max_len=1), Tagged("a", 1)],
+    ids=repr,
+)
+def test_marker_cannot_be_changed(marker: Marker) -> None:
+    """A key of a dictionary stays the same key."""
+    found = {marker: "value"}
+
+    for name in ("max_len", "default", "new", "_marker_name"):
+        with pytest.raises(AttributeError, match="immutable"):
+            setattr(marker, name, 9)
+        with pytest.raises(AttributeError, match="immutable"):
+            delattr(marker, name)
+
+    assert found[marker()] == "value"
+
+
+def test_marker_class_cannot_be_changed() -> None:
+    """Defaults are shared by all markers of the class."""
+    for cls in (Marker, Sized):
+        with pytest.raises(AttributeError, match="immutable"):
+            cls.max_len = 3  # type: ignore[attr-defined]
+        with pytest.raises(AttributeError, match="immutable"):
+            del cls._paths
+    assert Sized.title.max_len == 0
+    # Python and its decorators store such names.
+    Sized.__final__ = True  # type: ignore[attr-defined]
+    del Sized.__final__  # type: ignore[attr-defined]
+
+
+def test_class_hooks_may_set_attributes() -> None:
+    """A class is complete only after ``__init_subclass__``."""
+
+    class Registered(Marker):
+        label: ClassVar[str] = ""
+
+        def __init_subclass__(cls, **options: Any) -> None:
+            super().__init_subclass__(**options)
+            cls.label = cls.__name__.lower()
+
+    class Item(Registered, paths=("a",)):
+        pass
+
+    assert Item.label == "item"
+    assert Item.a.label == "item"
+
+
+def test_call_runs_the_setter_of_a_property() -> None:
+    """The copy may be changed while the call sets its fields."""
+
+    class Doubled(Marker):
+        @property
+        def size(self) -> int:
+            return self._size
+
+        @size.setter
+        def size(self, value: int) -> None:
+            self._size = value * 2
+
+    changed = Doubled.a(size=2)
+
+    assert changed.size == 4
+    with pytest.raises(AttributeError, match="immutable"):
+        changed.size = 3
+
+
+@pytest.mark.parametrize(
+    "clone",
+    [copy.copy, copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m))],
+    ids=["copy", "deepcopy", "pickle"],
+)
+@pytest.mark.parametrize(
+    "marker", [Sized.title(max_len=2), Tagged("a", 1), Bare.a], ids=repr
+)
+def test_copies_are_equal_and_immutable(
+    marker: Marker, clone: Callable[[Marker], Marker]
+) -> None:
+    """Restoring a marker goes around the protection."""
+    made = clone(marker)
+
+    assert made == marker
+    assert type(made) is type(marker)
+    with pytest.raises(AttributeError, match="immutable"):
+        made.size = 1  # type: ignore[attr-defined]
+
+
+class SlottedTag(Marker):
+    """A marker class with a slot, at a place where pickle finds it."""
+
+    __slots__ = ("unit",)
+    unit: str
+
+
+def test_copies_keep_slots() -> None:
+    """Slots come in another part of the state."""
+    marker = SlottedTag.a(unit="m")
+
+    assert copy.deepcopy(marker) == marker
+    assert pickle.loads(pickle.dumps(marker)).unit == "m"
+
+
+def test_repr_shows_the_fields() -> None:
+    """Markers that are not equal do not look the same."""
+    assert repr(Sized.a(max_len=3)) == "Sized('a', max_len=3)"
+    assert repr(Sized(max_len=3)) == "Sized(max_len=3)"
+    assert repr(Tagged("a", 1)) == "Tagged('a', default=1)"
+    assert repr(Sized.a) == "Sized('a')"

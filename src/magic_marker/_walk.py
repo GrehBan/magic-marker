@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ast
 import builtins
+import sys
 from collections.abc import Iterable, Iterator, Mapping
 from functools import partial
-from types import UnionType
+from types import ModuleType, UnionType
 from typing import (
     Annotated,
     Any,
@@ -26,8 +27,18 @@ from typing import (
     get_origin,
 )
 
+from magic_marker._compat import partial_alias_value
 from magic_marker._expression import read_metadata
-from magic_marker._names import MISSING, Namespace, member, name_parts, parse
+from magic_marker._names import (
+    MISSING,
+    ModuleNamespace,
+    Namespace,
+    member,
+    name_parts,
+    parse,
+)
+
+type AnyNamespace = Namespace | ModuleNamespace
 
 # Forms that wrap a type without containing it. A shallow walk passes through
 # them and stops at everything else.
@@ -43,29 +54,48 @@ _WRAPPERS: dict[str, object] = {
 # What an unresolved name means: it may be imported for type checkers only.
 _FORMS = _WRAPPERS | {"Annotated": Annotated, "Literal": Literal}
 _FORM_MODULES = (["typing"], ["typing_extensions"])
+_BUILTINS = vars(builtins)
 
-# What an entry of the stack is. Only the last two are yielded.
+# What an entry of the stack is. Only the last three are yielded.
 _OBJECT: Final = "object"
 _NODE: Final = "node"
 META: Final = "meta"
 ALIAS: Final = "alias"
+UNREAD: Final = "unread"
+
+# Expressions that may be a part of a type and are not one themselves.
+_PARTS = (ast.Constant, ast.List, ast.Tuple, ast.Starred)
 
 
 class _Scope:
     """What a part of an annotation is read with."""
 
-    __slots__ = ("bindings", "expanding", "names")
+    __slots__ = ("bindings", "expanding", "names", "namespace")
 
     def __init__(
         self,
         bindings: Mapping[object, tuple[str, object, _Scope]],
         expanding: frozenset[int],
         names: Mapping[str, object],
+        namespace: AnyNamespace | None = None,
     ) -> None:
-        """Hold type arguments, open aliases and forward reference names."""
+        """Hold type arguments, open aliases and forward reference names.
+
+        ``namespace`` replaces that of the owner, for a text that belongs to
+        another module.
+        """
         self.bindings = bindings
         self.expanding = expanding
         self.names = names
+        self.namespace = namespace
+
+    def inside(
+        self, names: Mapping[str, object], namespace: AnyNamespace | None
+    ) -> _Scope:
+        """Return the scope of a text with names of its own."""
+        return _Scope(
+            self.bindings, self.expanding, names, namespace or self.namespace
+        )
 
 
 NO_NAMES: Mapping[str, object] = {}
@@ -129,7 +159,7 @@ class _Walk:
                 self._form(origin, _OBJECT, get_args(item), scope)
         elif isinstance(item, TypeAliasType):
             if self._is_new(id(item), item, scope):
-                self._stack.append((_OBJECT, item.__value__, scope))
+                self._alias_body(item, scope)
                 self._stack.append((ALIAS, item, scope))
         elif isinstance(item, ForwardRef):
             self._forward_ref(item, scope)
@@ -143,6 +173,21 @@ class _Walk:
         ):
             self._push(_OBJECT, item, scope)
 
+    def _alias_body(self, alias: TypeAliasType, scope: _Scope) -> None:
+        """Visit what an alias stands for, as far as it can be evaluated."""
+        try:
+            value = alias.__value__
+        except NameError:
+            # The names were looked up in the scope of the alias. Those of
+            # the owner are not what its author meant.
+            scope = scope.inside(NO_NAMES, ModuleNamespace(alias.__module__))
+            try:
+                value = partial_alias_value(alias)
+            except NameError:
+                self._stack.append((UNREAD, alias.__name__, scope))
+                return
+        self._stack.append((_OBJECT, value, scope))
+
     def _node(self, node: ast.AST, scope: _Scope) -> None:
         """Visit a node of a string annotation."""
         if isinstance(node, ast.Subscript):
@@ -151,11 +196,15 @@ class _Walk:
             if isinstance(node.value, str):
                 self._source(node.value, scope)
         elif (parts := name_parts(node)) is not None:
-            self._reference(*self._resolve(parts, scope), scope)
+            found = self._resolve(cast("ast.expr", node), parts, scope)
+            self._reference(*found, scope)
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             self._push(_NODE, (node.left, node.right), scope)
-        elif not self.shallow:
-            self._push(_NODE, ast.iter_child_nodes(node), scope)
+        else:
+            if not self.shallow:
+                self._push(_NODE, ast.iter_child_nodes(node), scope)
+            if isinstance(node, ast.expr) and not isinstance(node, _PARTS):
+                self._unread(node, scope)
 
     def _subscript(self, node: ast.Subscript, scope: _Scope) -> None:
         """Visit ``head[...]``."""
@@ -164,9 +213,13 @@ class _Walk:
         if parts is None:
             if not self.shallow:
                 self._push(_NODE, (node.value, *arguments), scope)
+            self._unread(node, scope)
             return
-        head, in_module = self._resolve(parts, scope)
+        head, in_module = self._resolve(node.value, parts, scope)
         if head is Annotated:
+            if not arguments:
+                self._unread(node, scope)
+                return
             if len(arguments) > 1:
                 find = partial(self._name, scope=scope)
                 metadata = read_metadata(arguments[1:], find)
@@ -215,17 +268,25 @@ class _Walk:
             parameter: (kind, argument, scope)
             for parameter, argument in zip(parameters, arguments, strict=False)
         }
-        inner = _Scope(bindings, scope.expanding | {id(alias)}, scope.names)
-        body = alias.__value__ if isinstance(alias, TypeAliasType) else alias
-        self._stack.append((_OBJECT, body, inner))
+        inner = _Scope(
+            bindings,
+            scope.expanding | {id(alias)},
+            scope.names,
+            scope.namespace,
+        )
+        if isinstance(alias, TypeAliasType):
+            self._alias_body(alias, inner)
+        else:
+            self._stack.append((_OBJECT, alias, inner))
 
     def _forward_ref(self, item: ForwardRef, scope: _Scope) -> None:
         """Visit the text of a forward reference with its own names."""
         names = forward_names(item)
-        if names:
+        namespace = forward_namespace(item)
+        if names or namespace:
             if not self._is_new(id(item), item, _ROOT):
                 return
-            scope = _Scope(scope.bindings, scope.expanding, names)
+            scope = scope.inside(names, namespace)
         self._source(item.__forward_arg__, scope)
 
     def _source(self, source: str, scope: _Scope) -> None:
@@ -234,6 +295,8 @@ class _Walk:
             root = parse(source)
             if root is not None:
                 self._stack.append((_NODE, root, scope))
+            else:
+                self._stack.append((UNREAD, source, scope))
 
     def _reference(
         self, value: object, in_module: bool, scope: _Scope
@@ -242,16 +305,26 @@ class _Walk:
         if not isinstance(value, type) and is_type_value(value, in_module):
             self._stack.append((_OBJECT, value, scope))
 
-    def _resolve(self, parts: list[str], scope: _Scope) -> tuple[object, bool]:
+    def _resolve(
+        self, node: ast.expr, parts: list[str], scope: _Scope
+    ) -> tuple[object, bool]:
         """Resolve a dotted name in a type position."""
-        return resolve_type(parts, self.namespace, scope.names)
+        namespace = scope.namespace or self.namespace
+        found = resolve_type(parts, namespace, scope.names)
+        if found[0] is MISSING and parts[0] not in _BUILTINS:
+            self._unread(node, scope)
+        return found
+
+    def _unread(self, node: ast.expr, scope: _Scope) -> None:
+        """Tell that a part of a string says nothing to this walk."""
+        self._stack.append((UNREAD, node, scope))
 
     def _name(self, name: str, scope: _Scope) -> object:
         """Look up a name used in a metadata position."""
         if name in scope.names:
             return scope.names[name]
-        value = self.namespace.lookup(name)[0]
-        return vars(builtins).get(name, MISSING) if value is MISSING else value
+        value = (scope.namespace or self.namespace).lookup(name)[0]
+        return _BUILTINS.get(name, MISSING) if value is MISSING else value
 
 
 def walk(
@@ -264,13 +337,14 @@ def walk(
 
     Yields:
         ``META`` or ``ALIAS``, and the object. Metadata read from a string may
-        be a stand-in, see ``read_metadata``.
+        be a stand-in, see ``read_metadata``. ``UNREAD`` comes with the text or
+        the syntax tree of a type that could not be read.
     """
     return _Walk(namespace, shallow)(annotation)
 
 
 def resolve_type(
-    parts: list[str], namespace: Namespace, names: Mapping[str, object]
+    parts: list[str], namespace: AnyNamespace, names: Mapping[str, object]
 ) -> tuple[object, bool]:
     """Resolve a dotted name in a type position, ``names`` first.
 
@@ -301,6 +375,17 @@ def forward_names(reference: ForwardRef) -> Mapping[str, object]:
     """Return the objects that Python 3.14 stores with a reference."""
     names = getattr(reference, "__extra_names__", None)
     return names if isinstance(names, dict) else NO_NAMES
+
+
+def forward_namespace(reference: ForwardRef) -> ModuleNamespace | None:
+    """Return the names of the module that a reference says it belongs to.
+
+    A ``TypedDict`` records it, because its subclasses do not inherit from it.
+    """
+    module = reference.__forward_module__
+    if isinstance(module, ModuleType):
+        module = module.__name__
+    return ModuleNamespace(module) if module in sys.modules else None
 
 
 def subscript_arguments(node: ast.Subscript) -> list[ast.expr]:

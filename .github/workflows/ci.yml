@@ -29,7 +29,34 @@ jobs:
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync lint-imports
+      - run: uv run --no-sync pyright
       - run: uv run --no-sync pip-audit
+
+  mypy:
+    name: Plugin (mypy ${{ matrix.mypy-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The range of the ``mypy`` extra; ``2.*`` is the newest release.
+        mypy-version: ["2.0.*", "2.1.*", "2.2.*", "2.3.*", "2.4.*", "2.*"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+          python-version: "3.13"
+      - run: uv sync --locked
+      - run: uv pip install "mypy==${{ matrix.mypy-version }}"
+      - name: Type check
+        run: >-
+          uv run --no-sync mypy
+          src tests/test_pydantic.py tests/test_dataclasses.py
+          tests/test_typing.py
+      - run: uv run --no-sync pytest tests/test_mypy_plugin.py
 
   test:
     name: Test (Python ${{ matrix.python-version }})

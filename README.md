@@ -15,6 +15,7 @@ annotations are still text or refer to types that do not exist yet.
 - [A mapping of annotations](#a-mapping-of-annotations)
 - [Fields of a class](#fields-of-a-class)
 - [Shallow search](#shallow-search)
+- [Strict search](#strict-search)
 - [Reading metadata](#reading-metadata)
 - [Detecting `ClassVar`](#detecting-classvar)
 - [Reading annotations](#reading-annotations)
@@ -101,6 +102,7 @@ The rest of the package:
 | `is_classvar(annotation, owner)` | Check whether it is a `ClassVar` |
 | `UnknownMarkerError` | A marker path that was not declared |
 | `AnnotationTooComplexError` | A string too deeply nested to parse |
+| `UnresolvedAnnotationError` | A strict search could not read a part of an annotation |
 
 ## Markers
 
@@ -191,15 +193,70 @@ enable the plugin that comes with the package:
 plugins = ["magic_marker.mypy_plugin"]
 ```
 
-Give every field a default.
+The plugin needs mypy 2.x. The `mypy` extra installs a version that fits:
+`pip install "magic-marker[mypy]"`. Without the plugin, mypy from 1.13 works as
+well.
+
+#### Fields without a default
+
+An annotation alone declares a field too. Until it is set, reading it raises
+`UnknownMarkerError`, and it never counts as a path:
+
+```python
+from magic_marker import Marker, UnknownMarkerError
+
+
+class MaxLen(Marker):
+    value: int
+
+
+assert MaxLen.title(value=80).value == 80
+
+try:
+    MaxLen.title.value
+except UnknownMarkerError as error:
+    assert str(error) == "'value' is a field of MaxLen without a value"
+```
+
+`MaxLen.title` itself is a valid marker, because it is what you search for.
+Pyright asks for such a field in every call, also when the marker that is
+called has it already. Give the field a default if you do not want that.
+
+#### Markers do not change
+
+A marker is shared by annotations and may be a key of a dictionary, so its
+attributes cannot be assigned or deleted after its constructor has run, and
+neither can those of its class. Both raise `AttributeError`. To change a field,
+call the marker:
+
+```python
+from magic_marker import Marker
+
+
+class Field(Marker):
+    size: int = 0
+
+
+marker = Field.a(size=3)
+try:
+    marker.size = 9
+except AttributeError:
+    pass
+
+assert marker(size=9).size == 9
+assert repr(marker) == "Field('a', size=3)"
+```
+
+A constructor of your own may assign attributes as usual, and
+`__init_subclass__` may set those of the class. The values of the fields should
+be immutable as well: a list in a field can still be changed.
 
 All of this means the same in a string annotation, see
 [How strings are resolved](#how-strings-are-resolved).
 
 ### A class as a marker
 
-A subclass is a marker too. Its name is the name of the class, and its class is
-the parent, so `class Secret(Marker)` equals `Marker("Secret")`:
+A subclass is a marker too, so one idea needs one class and no extra name:
 
 ```python
 from typing import Annotated
@@ -227,15 +284,13 @@ class Post:
 
 assert find_fields(Post, MaxLen) == ["title"]
 
-assert Secret == Marker("Secret")
 assert find_fields(User, Secret) == ["password", "token"]
-assert find_fields(User, Marker("Secret")) == ["password", "token"]
 ```
 
 - `Secret.key` is still `Secret("key")`: the name of the class is not a part of
   its paths, and a search for `Secret` does not find `Secret.key`.
-- Two classes with the same name are different markers, but both equal
-  `Marker("Secret")`.
+- The name of the class means nothing to a search. Two classes named `Secret`
+  are different markers, and neither is `Marker("Secret")`.
 - Without a name, a call configures this marker: `MaxLen(value=80)` is found as
   `MaxLen`. With a name it makes a child: `MaxLen("title", value=80)`. `Marker`
   itself needs a name.
@@ -254,6 +309,8 @@ from magic_marker import Marker
 
 assert len({Marker("query"), Marker("query")}) == 1
 ```
+
+A class equals its marker without a name and fields: `Secret == Secret()`.
 
 Annotation search compares only the class and name: it asks which marker is
 there, and not how it is configured.
@@ -485,6 +542,54 @@ assert find_fields(User, Field.secret, shallow=True) == ["password"]
 Every search takes `shallow`, including `marker.exists` and the `find_fields`
 of the submodules.
 
+## Strict search
+
+A string can name what does not exist at runtime: a class imported under
+`TYPE_CHECKING`, a class defined inside a function, or a misspelling. By
+default such a name matches nothing, and the answer looks the same as for a
+field without a marker. With `strict=True` it is an error:
+
+```python
+from typing import Annotated
+
+from magic_marker import Marker, UnresolvedAnnotationError, find_fields
+
+
+class Secret(Marker):
+    pass
+
+
+class User:
+    login: str
+    password: "Annotated[str, Secert]"
+
+
+assert find_fields(User, Secret) == []
+
+try:
+    find_fields(User, Secret, strict=True)
+except UnresolvedAnnotationError as error:
+    assert str(error) == "User.password: cannot resolve 'Secert'"
+    assert error.parts == ("Secert",)
+```
+
+**Use it whenever a missed marker is worse than an error**, as for secrets and
+permissions. Every search and extraction takes it, including `marker.exists`
+and the submodules.
+
+The error is raised for an unknown name, for text that is not an expression and
+for code that the library does not run, such as `make_marker()`. What you ask
+makes a difference:
+
+- A search raises only if the answer is open. If the target was found, nothing
+  else matters: `"Annotated[Tree, Secret]"` is a match with an unknown `Tree`.
+  Without a match, `Tree` is an error, because it could be an alias that
+  carries the marker. A call of a class such as `Gt(0)` is not an error: it
+  makes no marker.
+- `get_metadata` and `get_field_metadata` raise for everything that they would
+  leave out, `Gt(0)` included.
+- With `shallow=True`, what is inside containers is not read and not reported.
+
 ## Reading metadata
 
 To ask about several markers, read the metadata once instead of searching once
@@ -524,7 +629,7 @@ submodules have their own `get_field_metadata`. Both take `shallow`.
 - A marker written in a string is built as the live expression would build it.
   This calls the `__init__` of the marker class. A search never does.
 - What a string leaves unknown, such as `Gt(0)` or `Field.a(size=load())`, is
-  left out.
+  left out, or is an error with `strict=True`.
 - Items come from left to right, the inner `Annotated` first, and repeat as
   often as they are written. A `type` alias or an equal string is read once.
 
@@ -592,9 +697,14 @@ A string is parsed with `ast.parse(..., mode="eval")` and never evaluated.
   classes. The module of a base class is searched only if that class declares
   annotations. To resolve an inherited annotation exactly as the base class
   would, pass the base class as `owner`.
+- The type parameters of `owner` are known names.
+- A `ForwardRef` that records a module is read with the names of that module
+  only. A `TypedDict` makes such references, so an inherited key keeps the
+  meaning it has where it was declared.
 - Only class and module dictionaries are read. Descriptors are not invoked.
-- A name that cannot be resolved matches nothing. There is no global registry,
-  so a marker class must be visible from `owner`.
+- A name that cannot be resolved matches nothing, unless the search is
+  [strict](#strict-search). There is no global registry, so a marker class must
+  be visible from `owner`.
 - Metadata means what it means in live code: names, literals, and markers with
   any chain of paths and calls, such as `Field("user").name(max_len=LIMIT)`.
   The arguments, and the items of a list, tuple, set or dictionary, may be any
@@ -617,6 +727,9 @@ A string is parsed with `ast.parse(..., mode="eval")` and never evaluated.
   the parser raises `AnnotationTooComplexError`.
 
 Following a PEP 695 alias evaluates its lazy definition, which does run code.
+If a name in it does not exist, Python 3.14 still gives the rest, so
+`type T = Annotated[Undefined, key]` is found by `key`. On 3.13 such an alias
+matches only itself.
 
 ## Recipes
 
@@ -664,8 +777,11 @@ assert (command.user_id, command.notify, command.name) == (7, True, "Ada")
 
 ### Hide secrets of a dataclass
 
+`asdict` also converts nested dataclasses, while `find_fields` answers for one
+class. So every level has to be asked:
+
 ```python
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Annotated
 
 from magic_marker import Marker
@@ -683,17 +799,39 @@ class Account:
     token: Annotated[str, Secret] | None = None
 
 
-def redact(account: Account) -> dict[str, object]:
-    hidden = find_fields(Account, Secret)
-    return asdict(account) | dict.fromkeys(hidden, "***")
+@dataclass
+class Team:
+    owner: Account
+    members: list[Account] = field(default_factory=list)
 
 
-assert redact(Account("ada", "qwerty")) == {
-    "login": "ada",
-    "password": "***",
-    "token": "***",
+def redact(value: object) -> object:
+    if is_dataclass(value) and not isinstance(value, type):
+        hidden = find_fields(type(value), Secret, strict=True)
+        return {
+            f.name: "***"
+            if f.name in hidden
+            else redact(getattr(value, f.name))
+            for f in fields(value)
+        }
+    if isinstance(value, dict):
+        return {key: redact(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [redact(item) for item in value]
+    return value
+
+
+ada = {"login": "ada", "password": "***", "token": "***"}
+assert redact(Account("ada", "qwerty")) == ada
+assert redact(Team(Account("ada", "qwerty"), [Account("ada", "x")])) == {
+    "owner": ada,
+    "members": [ada],
 }
 ```
+
+`strict=True` turns a marker that cannot be resolved into an error instead of a
+leak. Keys of a dictionary and objects of other classes are returned as they
+are.
 
 ### Validate with a configured marker
 
@@ -707,7 +845,7 @@ from magic_marker import Marker, get_field_metadata
 
 
 class MaxLen(Marker):
-    value: int = 0
+    value: int
 
 
 class Post:
@@ -766,13 +904,13 @@ one exception: `Marker.exists` imports the search when it is called.
 
 | Layer | Lines | Responsibility |
 | --- | ---: | --- |
-| `dataclasses`, `pydantic` | 95, 188 | List the fields of one kind of class as `(name, annotation, owner)` |
-| `introspection` | 399 | The public functions, the fields of any class, `is_classvar` |
-| `_walk` | 320 | The only traversal of an annotation, live or written |
-| `_expression` | 376 | The only reader of a metadata expression in a string, the only comparison |
-| `marker` | 408 | Markers: identity, paths, calls, equality |
-| `_names` | 144 | Parse strings, look names up without running descriptors |
-| `_compat` | 35 | The difference between Python 3.13 and later versions |
+| `dataclasses`, `pydantic` | 106, 199 | List the fields of one kind of class as `(name, annotation, owner)` |
+| `introspection` | 506 | The public functions, the fields of any class, `is_classvar` |
+| `_walk` | 405 | The only traversal of an annotation, live or written |
+| `_expression` | 484 | The only reader of a metadata expression in a string, the only comparison |
+| `marker` | 513 | Markers: identity, paths, fields, calls, immutability |
+| `_names` | 185 | Parse strings, look names up without running descriptors |
+| `_compat` | 47 | The difference between Python 3.13 and later versions |
 
 `mypy_plugin` stands apart. Only mypy imports it, and the package does not
 depend on mypy.
@@ -791,7 +929,8 @@ find_fields(cls, target)
 
 1. **Fields.** The classes of the MRO are read from the base down. A redeclared
    attribute replaces the earlier one and keeps its position. The class that
-   declared it becomes the `owner`.
+   declared it becomes the `owner`. The bases of a `TypedDict` are not in its
+   MRO, so they are found separately.
 2. **Walk.** An explicit stack is used instead of recursion, so the depth of a
    live annotation does not matter. Live objects and syntax trees end up in the
    same function, `_form`, which decides what is entered. This is why `shallow`
@@ -802,18 +941,20 @@ find_fields(cls, target)
    make it.
 4. **Answer.** A search compares stand-ins by class and name and creates
    nothing. Only `get_metadata` and `get_field_metadata` make the markers.
+5. **What is left.** The walk also yields what it could not read, with its
+   source. Nothing looks at it, unless the search is strict and the answer
+   depends on it.
 
 ### The identity of a marker
 
 | Value | Stands for |
 | --- | --- |
 | `Field.user.id` | class `Field`, name `user.id` |
-| `Field`, a subclass of `Marker` | class `Marker`, name `Field` |
+| `Field`, a subclass of `Marker` | class `Field`, no name |
 | `Field(size=1)`, without a name | the same as `Field`, but configured |
-| `Marker` | nothing |
 
-One function defines this, and the search, `==` and `hash` all follow it. `==`
-also compares the fields, the search does not.
+The class and the name are all there is to it, and the search, `==` and `hash`
+all follow this. `==` also compares the fields, the search does not.
 
 ### Recursion
 
@@ -828,13 +969,16 @@ repeated object would lose metadata that is written twice.
 | --- | --- | --- |
 | Strings are never evaluated | An annotation may refer to what does not exist yet, and inspecting a class should not run its text | Calls such as `Gt(0)` in a string stay unknown |
 | A string means what the live annotation means | One rule to remember; `tests/test_parity.py` compares the two | A mistake in a string raises, instead of matching nothing |
-| Unknown names match nothing | `Tree` in `"Annotated[Tree, key]"` may be imported for type checkers only | A misspelled *class* name in a string is silent |
+| Unknown names match nothing by default | `Tree` in `"Annotated[Tree, key]"` may be imported for type checkers only | A misspelled *class* name is silent without `strict=True` |
+| `strict` covers the whole annotation, not only its metadata | An unknown type may be an alias that carries the marker | Types imported for checkers only are errors too, if nothing was found |
 | Names come from `owner`, there is no registry | No global state, and two modules may use the same name | The marker class must be visible from `owner` |
 | `vars()` instead of `getattr` for names | `getattr` would run descriptors, and on a marker it would create a child | Attributes that only `getattr` can see are missed |
 | Metadata is compared by identity | A foreign `__eq__` may do anything, and some return arrays | An equal but different object is not found |
 | A search ignores the fields of a marker | The usual question is "is there a `MaxLen`", with any value | To ask for a value, read the metadata |
 | Declared paths are optional | Free paths are handy in a prototype, declared ones catch misspellings | Without `paths` a misspelling is a new marker |
 | A call returns a copy | A marker is shared by many annotations | A new object for each call |
+| Markers and their classes are immutable | They are keys, and a changed key cannot be found | Making a marker takes about 0.2 µs longer |
+| A field without a value is an error | It used to become a child marker silently | The names of fields are not paths |
 | `shallow` is off by default | A marker at any depth is found unless you ask otherwise | `list[Annotated[...]]` counts for the whole field |
 | pydantic is not imported | No dependencies, no import time | The adapter reads `__pydantic_fields__` through a protocol |
 | Results are not cached | A module may be changed or a model rebuilt, and an old answer would be wrong | Every call does the work again |
@@ -869,16 +1013,21 @@ Tried and rejected, because speed is not worth a wrong answer:
 
 ## Type checkers
 
+CI runs Pyright and mypy, both with expected errors.
+
 | | Pyright, Pylance | mypy | mypy with the plugin |
 | --- | --- | --- | --- |
 | `Field.title` has the type `Field` | yes | yes | yes |
 | Keywords of `Field.title(...)` | checked | any accepted | checked |
+| A field without a default | required in every call | any accepted | optional |
 | Misspelled path | runtime only | runtime only | runtime only |
 
 Pyright derives the keywords of a call from the constructor, with the help of
 `dataclass_transform` and a descriptor behind `__call__`. mypy 2.5 loses the
 parameters on the way, so the plugin gives it the same signature. The plugin
-uses internal API of mypy, and a new version of mypy may break it. Setup is
+uses internal API of mypy, which changed in 2.0, so it accepts mypy `>=2.0,<3`
+and refuses other versions with an error. CI checks the package and the plugin
+with every minor version from 2.0 and with the newest release. Setup is
 described in [Configuring a marker](#configuring-a-marker).
 
 ## Testing
@@ -915,12 +1064,14 @@ test_passwords_are_secret()
 
 | File | What it checks |
 | --- | --- |
-| `test_marker.py` | Paths, calls, equality, classes as markers, `exists` |
+| `test_marker.py` | Paths, calls, fields, immutability, equality, classes as markers, `exists` |
 | `test_introspection.py` | Searches, names, aliases, recursion, parser limits |
 | `test_extraction.py` | `get_metadata`, `get_field_metadata`, `shallow` |
 | `test_parity.py` | The same expression live and in a string |
 | `test_dataclasses.py`, `test_pydantic.py` | The adapters, with real classes and models |
+| `test_strict.py` | What a strict search reports, and what it does not |
 | `test_typing.py`, `test_mypy_plugin.py` | What mypy infers and rejects |
+| `pyright_calls.py` | What Pyright infers and rejects; only Pyright reads it |
 | `test_packaging.py`, `test_readme.py` | The source distribution and every example in this file |
 
 Tests that need the lazy annotations of Python 3.14 are skipped on 3.13. A new
@@ -968,6 +1119,22 @@ inherited field as its own class means it.
 | `dataclasses.get_field_annotations` | 0.82 | 0.84 |
 | `pydantic.get_field_annotations` | 7.74 | 8.01 |
 
+These numbers are from before the strict mode and immutable markers. What the
+two cost was measured in the same way on other sample classes, so compare the
+two columns and not the tables:
+
+| Operation | Without them | Now |
+| --- | ---: | ---: |
+| `find_fields`, live annotations | 14.7 | 13.7 |
+| `find_fields`, strings | 56.8 | 62.0 |
+| `find_fields`, strings, `strict=True` | | 62.8 |
+| `get_field_metadata`, strings | 58.8 | 67.0 |
+| `has_metadata`, live `Annotated` | 1.13 | 1.01 |
+| `get_metadata`, call in a string | 13.7 | 16.9 |
+| `Field.a` | 0.38 | 0.53 |
+| `Field.a.b.c` | 0.84 | 1.31 |
+| `marker(size=1)` | 1.27 | 1.64 |
+
 `import magic_marker` takes 7.8 ms in a fresh interpreter, and 1.4 ms if the
 standard modules it needs are already loaded. The mypy plugin added about 1% to
 a check of 3000 calls.
@@ -991,20 +1158,22 @@ State of the same day:
 
 | Check | Result |
 | --- | --- |
-| Tests | 568 pass on Python 3.14 and 3.15; 560 pass and 8 are skipped on 3.13 |
-| Coverage, with branches | 98%, the build fails below 90% |
+| Tests | 666 pass on Python 3.14 and 3.15; 656 pass and 10 are skipped on 3.13 |
+| Coverage, with branches | 97%, the build fails below 90% |
 | `ruff` | clean, no function above a complexity of 10 |
-| `mypy`, without untyped definitions | clean for Python 3.13, 3.14 and 3.15 |
-| Ignored type errors in the package | 2, both in `marker.py` |
+| `mypy`, without untyped definitions | clean for Python 3.13, 3.14 and 3.15, with mypy 2.0 to 2.5 |
+| `pyright` | clean, with the expected errors of `tests/pyright_calls.py` |
+| Ignored type errors in the package | 4 |
 | `import-linter` | layers kept, 1 declared exception |
 | `pip-audit` | no known vulnerabilities in the development tools |
 | Runtime dependencies | none |
-| Size | 2,079 lines of code and docstrings |
+| Size | 2,581 lines of code and docstrings |
 
 CI runs these checks on every push to `master` and on every pull request. The
-tests and `mypy` run on each supported version of Python.
+tests and `mypy` run on each supported version of Python, and the plugin on each
+minor version of mypy 2.
 
-The optimized code was also reviewed once with checks that are not a part of
+The optimized code was also reviewed once, before the strict mode, with checks that are not a part of
 the repository:
 
 - **Old against new.** 12,000 random annotations and 2,100 random pairs of
@@ -1022,6 +1191,8 @@ the repository:
   rare: a marker of a class with its own `__call__`, `Field.exists`,
   `Field.a.exists`, `Field.mro`, and an attribute that only the constructor
   assigns.
+- **Without `strict=True` a marker that cannot be resolved is not reported.**
+  See [Strict search](#strict-search).
 - **Repeats in a union.** Python reduces `Union[A, A]` to `A`. A string keeps
   both, so `get_metadata` returns the metadata twice. A search is not affected.
 - **`owner` must be a class.** A function or a module works only as long as no
@@ -1039,6 +1210,7 @@ uv run ruff format .
 uv run ruff check .
 uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py tests/test_typing.py
 uv run lint-imports
+uv run pyright
 ```
 
 Run the tests, which also execute every Python example in this file:
@@ -1057,7 +1229,7 @@ Check the minimum supported Python without touching the development
 environment:
 
 ```bash
-uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pytest
+uv run --isolated --no-default-groups --group test --with pydantic -p 3.13 pytest
 ```
 
 `CLAUDE.md` lists the invariants that a change to the inspection modules has to

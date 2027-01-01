@@ -1,6 +1,7 @@
 """Marker objects used as annotation metadata."""
 
 from collections.abc import Callable, Iterable
+from types import MemberDescriptorType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -13,6 +14,7 @@ from typing import (
     overload,
 )
 
+from magic_marker._compat import class_annotations
 from magic_marker._names import MISSING, class_member
 
 # mypy takes this name for true, and nothing else does.
@@ -20,11 +22,33 @@ MYPY = False
 
 
 class UnknownMarkerError(AttributeError):
-    """Raised for a marker path that its class does not declare."""
+    """Raised for a marker path that its class does not declare.
+
+    A field without a value is not a path either.
+    """
 
 
 def _positional_field(*, default: str | None, kw_only: bool) -> Any:
     """Mark a field for static checkers; never called at runtime."""
+
+
+# ``Marker`` blocks assignment, and these go around it.
+_set = object.__setattr__
+_delete = object.__delattr__
+
+
+def _make_child[T: Marker](cls: type[T], path: str) -> T:
+    """Make a marker from its name alone, as ``cls(path)`` does.
+
+    Every access to an unknown attribute gets here.
+    """
+    if not cls._is_simple:
+        return cls(path)
+    if cls._paths is not None:
+        cls._check_path(path)
+    made = object.__new__(cls)
+    _set(made, "_marker_name", path)
+    return made
 
 
 @dataclass_transform(
@@ -32,7 +56,56 @@ def _positional_field(*, default: str | None, kw_only: bool) -> Any:
     field_specifiers=(_positional_field,),
 )
 class MarkerMeta(type):
-    """Create marker attributes for missing class attributes."""
+    """Create marker attributes for missing class attributes.
+
+    Markers and their classes are keys and are shared by annotations, so they
+    do not change once they are made.
+    """
+
+    # Hidden, because checkers would take these for the signature of every
+    # constructor and accept any assignment.
+    if not TYPE_CHECKING:
+
+        def __init__(cls, *args: Any, **kwargs: Any) -> None:
+            """Seal the class after its ``__init_subclass__`` has run."""
+            super().__init__(*args)
+            # Whether nothing but ``Marker.__init__`` runs when it is called.
+            base = Marker if cls.__bases__ != (object,) else cls
+            simple = (
+                class_member(cls, "__init__") is vars(base)["__init__"]
+                and class_member(cls, "__new__") is MISSING
+            )
+            type.__setattr__(cls, "_is_simple", simple)
+            type.__setattr__(cls, "_sealed", True)
+
+        def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+            """Make a marker that only its constructor can change."""
+            if cls._is_simple and not kwargs:
+                return super().__call__(*args)
+            made = cls.__new__(cls, *args, **kwargs)
+            if isinstance(made, cls):
+                _set(made, "_frozen", False)
+                made.__init__(*args, **kwargs)
+                _delete(made, "_frozen")
+            return made
+
+        def __setattr__(cls, name: str, value: object) -> None:
+            """Reject a change, except for what Python itself stores."""
+            cls._check_sealed(name)
+            super().__setattr__(name, value)
+
+        def __delattr__(cls, name: str) -> None:
+            """Reject a change, except for what Python itself stores."""
+            cls._check_sealed(name)
+            super().__delattr__(name)
+
+        def _check_sealed(cls, name: str) -> None:
+            """Raise ``AttributeError`` once the class is complete."""
+            dunder = name.startswith("__") and name.endswith("__")
+            if "_sealed" in vars(cls) and not dunder:
+                raise AttributeError(
+                    f"cannot change {name!r}: marker classes are immutable"
+                )
 
     def __getattr__[T](cls: type[T], name: str) -> T:
         """Create a marker for an unknown public class attribute."""
@@ -41,89 +114,50 @@ class MarkerMeta(type):
                 f"type object {cls.__name__!r} has no attribute {name!r}"
             )
         # Only ``Marker`` and its subclasses have this metaclass.
-        return cls(name)  # type: ignore[call-arg]
+        if name in cls._bare:  # type: ignore[attr-defined]
+            cls._check_has_value(name)  # type: ignore[attr-defined]
+        return _make_child(cls, name)  # type: ignore[type-var]
 
     def __eq__(cls, other: object) -> bool:
-        """Compare a subclass with the marker that it stands for.
+        """Compare a class with a marker of its own that has no name.
 
-        ``class M(Marker)`` equals ``Marker("M")``. Two classes are equal only
-        if they are the same one.
+        ``Secret`` equals ``Secret()`` if the constructor is given no fields.
+        Two classes are equal only if they are the same one.
         """
         if not isinstance(other, Marker):
             return NotImplemented
-        if not same_marker(cls, other):
+        if type(other) is not cls or other._marker_name is not None:
             return False
-        if type(other).__init__ is Marker.__init__:
-            # Such a constructor sets no fields by itself.
+        if cls._is_simple:
             return not other._fields()
-        name = None if other._marker_name is None else cls.__name__
         try:
-            return other == type(other)(name)
+            return other == cls()
         except TypeError:
-            # The constructor needs more than a name.
+            # The constructor needs an argument.
             return False
 
     def __hash__(cls) -> int:
-        """Hash like the marker that the class stands for."""
-        key = _class_key(cls)
-        return type.__hash__(cls) if key is None else _hash_key(key)
+        """Hash like the marker without a name."""
+        return hash((id(cls), None))
 
 
-def marker_key(value: object) -> tuple[type, str] | None:
+def marker_key(value: object) -> tuple[type, str | None] | None:
     """Return the class and name that identify a marker.
 
-    A subclass of a marker class stands for the marker of its parent that has
-    the name of the subclass, and so does an instance without a name.
-    ``Marker`` itself stands for nothing.
+    A class is its own marker without a name.
     """
-    if isinstance(value, Marker) and value._marker_name is not None:
+    if isinstance(value, Marker):
         return type(value), value._marker_name
-    cls = _class_marker(value)
-    return None if cls is None else _class_key(cls)
-
-
-def _class_key(cls: type) -> tuple[type, str] | None:
-    """Return the key of the marker that a marker class stands for."""
-    for base in cls.__bases__:
-        if isinstance(base, MarkerMeta):
-            return base, cls.__name__
-    return None
-
-
-def same_marker(one: object, other: object) -> bool:
-    """Compare markers by class and name, without calling ``==``."""
-    if isinstance(one, Marker) and isinstance(other, Marker):
-        name = one._marker_name
-        if name is not None and other._marker_name is not None:
-            return type(one) is type(other) and name == other._marker_name
-    classes = _class_marker(one), _class_marker(other)
-    if None not in classes:
-        # Classes of the same name may come from different modules.
-        return classes[0] is classes[1]
-    return same_key(marker_key(one), marker_key(other))
+    return (value, None) if isinstance(value, MarkerMeta) else None
 
 
 def same_key(
-    one: tuple[type, str] | None, other: tuple[type, str] | None
+    one: tuple[type, str | None] | None, other: tuple[type, str | None] | None
 ) -> bool:
     """Compare what ``marker_key`` returns, classes by identity."""
     if one is None or other is None:
         return False
     return one[0] is other[0] and one[1] == other[1]
-
-
-def _hash_key(key: tuple[type, str]) -> int:
-    """Hash a key as ``same_key`` compares it, without hashing the class."""
-    return hash((id(key[0]), key[1]))
-
-
-def _class_marker(value: object) -> type | None:
-    """Return the class that the value stands for, if it is such a marker."""
-    if isinstance(value, MarkerMeta):
-        return value
-    if isinstance(value, Marker) and value._marker_name is None:
-        return type(value)
-    return None
 
 
 class MarkerCall:
@@ -162,7 +196,9 @@ class MarkerCall:
             if "marker_name" in kwargs:
                 raise TypeError("marker_name is reserved")
             configured = instance.__copy__()
+            _set(configured, "_frozen", False)
             configured._set_fields(kwargs)
+            _delete(configured, "_frozen")
             return configured
 
         return configure
@@ -174,7 +210,12 @@ if TYPE_CHECKING:
         """The signature of ``Marker.exists``."""
 
         def __call__(
-            self, annotation: object, owner: type, *, shallow: bool = False
+            self,
+            annotation: object,
+            owner: type,
+            *,
+            shallow: bool = False,
+            strict: bool = False,
         ) -> bool:
             """Check whether ``annotation`` contains the marker.
 
@@ -185,6 +226,8 @@ if TYPE_CHECKING:
                 owner: Class whose namespace is used for string name
                     resolution.
                 shallow: Stay out of containers, as in ``has_metadata``.
+                strict: Report what cannot be resolved, as in
+                    ``has_metadata``.
 
             Returns:
                 Whether the marker was found.
@@ -196,12 +239,14 @@ if TYPE_CHECKING:
                     rejects.
                 UnknownMarkerError: A string names a path that its marker class
                     does not declare.
+                UnresolvedAnnotationError: With ``strict``, the marker was not
+                    found and a part of a string was not read.
             """
             ...
 
 
 class Exists:
-    """Search for a marker, or for the class that stands for one.
+    """Search for a marker, or for a class that is used as one.
 
     The name is taken from the paths, so ``marker.exists`` is never a child.
     """
@@ -213,12 +258,18 @@ class Exists:
         target = marker_class if instance is None else instance
 
         def exists(
-            annotation: object, owner: type, *, shallow: bool = False
+            annotation: object,
+            owner: type,
+            *,
+            shallow: bool = False,
+            strict: bool = False,
         ) -> bool:
             # Imported here because ``introspection`` imports this module.
             from magic_marker.introspection import has_metadata
 
-            return has_metadata(annotation, target, owner, shallow=shallow)
+            return has_metadata(
+                annotation, target, owner, shallow=shallow, strict=strict
+            )
 
         return exists
 
@@ -240,13 +291,18 @@ class Marker(metaclass=MarkerMeta):
 
         Field.title(max_len=80)
 
-    A subclass is a marker too, with its own name: ``Field`` equals
-    ``Marker("Field")``, and a search for one finds the other. Calling the
-    class without a name configures this marker: ``Field(max_len=80)``.
+    A subclass is a marker too, and a search for ``Field`` finds it. Calling
+    the class without a name configures this marker: ``Field(max_len=80)``.
     """
 
     # ``None`` means that any path is allowed.
     _paths: ClassVar[frozenset[str] | None] = None
+    # Annotated fields without a default.
+    _bare: ClassVar[frozenset[str]] = frozenset()
+    # Whether attributes may change; an instance has its own only while it is
+    # being made.
+    _frozen: ClassVar[bool] = True
+    _is_simple: ClassVar[bool]
     if MYPY:
         # mypy 2.5 recurses without end on a generic ``__get__`` behind
         # ``__call__``, so it gets a signature that accepts any keyword.
@@ -256,14 +312,14 @@ class Marker(metaclass=MarkerMeta):
     else:
         __call__: ClassVar[MarkerCall] = MarkerCall()
 
-    exists: ClassVar[Exists] = Exists()
-
     if TYPE_CHECKING:
         # Keeps the name positional in the constructors that checkers
         # build for subclasses without their own ``__init__``.
         _marker_name: str | None = _positional_field(
             default=None, kw_only=False
         )
+
+    exists: ClassVar[Exists] = Exists()
 
     def __init_subclass__(cls, *, paths: Iterable[str] | None = None) -> None:
         """Record the paths declared by a marker subclass.
@@ -277,6 +333,7 @@ class Marker(metaclass=MarkerMeta):
             ValueError: A path cannot be reached by attribute access.
         """
         super().__init_subclass__()
+        cls._bare = cls._find_bare()
         if paths is None:
             return
         if isinstance(paths, str):
@@ -290,6 +347,26 @@ class Marker(metaclass=MarkerMeta):
         cls._paths = frozenset(declared)
 
     @classmethod
+    def _find_bare(cls) -> frozenset[str]:
+        """Return the annotated fields that the class gives no value."""
+        names = {n for n in class_annotations(cls) if not n.startswith("_")}
+        return frozenset(
+            name
+            for name in names | cls._bare
+            # A slot is a member of the class, but holds no value.
+            if (found := class_member(cls, name)) is MISSING
+            or isinstance(found, MemberDescriptorType)
+        )
+
+    @classmethod
+    def _check_has_value(cls, name: str) -> None:
+        """Raise ``UnknownMarkerError`` for a field without a value."""
+        if name in cls._bare:
+            raise UnknownMarkerError(
+                f"{name!r} is a field of {cls.__name__} without a value"
+            )
+
+    @classmethod
     def _split_declaration(cls, path: str) -> list[str]:
         """Split a declared path, rejecting parts that are not markers."""
         parts = path.split(".")
@@ -298,7 +375,9 @@ class Marker(metaclass=MarkerMeta):
                 raise ValueError(f"invalid marker path: {path!r}")
             # Class access also finds what the metaclass defines.
             owners = (cls,) if index else (cls, type(cls))
-            if any(class_member(o, part) is not MISSING for o in owners):
+            if part in cls._bare or any(
+                class_member(o, part) is not MISSING for o in owners
+            ):
                 raise ValueError(f"{part!r} in {path!r} is already in use")
         return parts
 
@@ -315,7 +394,7 @@ class Marker(metaclass=MarkerMeta):
     ) -> None:
         """Initialize a marker with a dotted name and the given fields.
 
-        Without a name it stands for its class, as the class itself does.
+        Without a name it is the marker that the class itself is.
 
         Raises:
             TypeError: ``Marker`` itself has no name, or a keyword names no
@@ -327,7 +406,7 @@ class Marker(metaclass=MarkerMeta):
                 self._check_path(marker_name)
         elif type(self) is Marker:
             raise TypeError("Marker needs a name")
-        self._marker_name = marker_name
+        _set(self, "_marker_name", marker_name)
         if fields:
             self._set_fields(fields)
 
@@ -337,9 +416,32 @@ class Marker(metaclass=MarkerMeta):
             raise AttributeError(
                 f"{type(self).__name__!r} object has no attribute {name!r}"
             )
+        cls = type(self)
+        if name in cls._bare:
+            cls._check_has_value(name)
         if self._marker_name is not None:
             name = f"{self._marker_name}.{name}"
-        return type(self)(name)
+        return _make_child(cls, name)
+
+    if not TYPE_CHECKING:
+
+        def __setattr__(self, name: str, value: object) -> None:
+            """Set a field while the marker is being made."""
+            self._check_thawed(name)
+            super().__setattr__(name, value)
+
+        def __delattr__(self, name: str) -> None:
+            """Delete a field while the marker is being made."""
+            self._check_thawed(name)
+            super().__delattr__(name)
+
+        def _check_thawed(self, name: str) -> None:
+            """Raise ``AttributeError`` once the marker is complete."""
+            if self._frozen:
+                raise AttributeError(
+                    f"cannot change {name!r}: markers are immutable, "
+                    f"call the marker to get a changed copy"
+                )
 
     def _set_fields(self, fields: dict[str, object]) -> None:
         """Replace fields, rejecting what is not one."""
@@ -360,7 +462,7 @@ class Marker(metaclass=MarkerMeta):
             return False
         found = class_member(cls, name)
         if found is MISSING:
-            return None
+            return True if name in cls._bare else None
         # A method has ``__get__`` only; slots and properties set too.
         kind = type(found)
         return not hasattr(kind, "__get__") or hasattr(kind, "__set__")
@@ -369,18 +471,22 @@ class Marker(metaclass=MarkerMeta):
         """Compare markers by class, name and extra attributes."""
         if not isinstance(other, Marker):
             return NotImplemented
-        if not same_marker(self, other):
-            return False
-        if self._marker_name == other._marker_name:
-            return self._state() == other._state()
-        return self._fields() == other._fields()
+        # The state includes the name.
+        return type(self) is type(other) and self._state() == other._state()
 
     def __copy__(self) -> Self:
         """Return an equal marker, without calling its constructor."""
         made = object.__new__(type(self))
         for name, value in self._state().items():
-            object.__setattr__(made, name, value)
+            _set(made, name, value)
         return made
+
+    def __setstate__(self, state: object) -> None:
+        """Restore a pickled or deeply copied marker, slots included."""
+        parts = state if isinstance(state, tuple) else (state,)
+        for part in cast("tuple[dict[str, object] | None, ...]", parts):
+            for name, value in (part or {}).items():
+                _set(self, name, value)
 
     def _fields(self) -> dict[str, object]:
         """Return the attributes that were set, except for the name."""
@@ -397,12 +503,11 @@ class Marker(metaclass=MarkerMeta):
 
     def __hash__(self) -> int:
         """Hash by marker class and name."""
-        name = self._marker_name
-        cls = type(self)
-        key = _class_key(cls) if name is None else (cls, name)
-        return object.__hash__(self) if key is None else _hash_key(key)
+        return hash((id(type(self)), self._marker_name))
 
     def __repr__(self) -> str:
-        """Return a readable representation of the marker."""
-        name = "" if self._marker_name is None else repr(self._marker_name)
-        return f"{type(self).__name__}({name})"
+        """Return the name and the fields that were set."""
+        name = self._marker_name
+        parts = [] if name is None else [repr(name)]
+        parts += [f"{key}={value!r}" for key, value in self._fields().items()]
+        return f"{type(self).__name__}({', '.join(parts)})"

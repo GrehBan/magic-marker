@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-`magic-marker` finds metadata in annotations without evaluating annotation strings. It requires Python 3.13+ and uses `uv`; the development environment runs 3.15.
+`magic-marker` finds metadata in annotations without evaluating annotation strings. It requires Python 3.13+ and uses `uv`; `.python-version` pins 3.13 for development.
 
 ## Commands
 
@@ -12,13 +12,15 @@ uv run ruff format .
 uv run ruff check .
 uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py tests/test_typing.py
 uv run lint-imports
+uv run pyright
 uv run pip-audit
 uv run pytest
 uv run pytest tests/test_marker.py::test_equality_uses_class_and_name   # one test
 uv run pytest --cov                                                     # 90% branch floor
-uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pytest      # minimum Python
+uv run --isolated --no-default-groups --group test --with pydantic -p 3.13 pytest      # minimum Python
 ```
 
+- The `test` group holds pytest, its plugins and hypothesis; `dev` includes it, so `uv sync` installs both.
 - Keep the code valid on 3.13: no `sentinel` builtin, and `annotationlib` only behind the version check in `_compat.py`. Tests that need lazy annotations are skipped below 3.14.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
@@ -28,7 +30,7 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pyte
 
 ## API naming
 
-A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Extraction is `get_metadata(annotation, owner)` and `get_field_metadata(cls)`, and `get_field_annotations(cls)` returns what both read. Every search and extraction takes `shallow`. Adapters for a kind of class are submodules that expose the same `find_fields`, `get_field_metadata` and `get_field_annotations`.
+A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Extraction is `get_metadata(annotation, owner)` and `get_field_metadata(cls)`, and `get_field_annotations(cls)` returns what both read. Every search and extraction takes `shallow` and `strict`. Adapters for a kind of class are submodules that expose the same `find_fields`, `get_field_metadata` and `get_field_annotations`.
 
 ## Architecture
 
@@ -36,10 +38,11 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 
 **`marker.py`: markers.**
 - A marker is its exact class plus a dotted path, stored as `_marker_name`: private names cannot be path segments, so it takes none away. Do not use a double underscore, which is mangled only inside class bodies. `==` also compares extra instance attributes; annotation search does not.
-- Calling a marker returns a copy with fields replaced. The descriptor `MarkerCall` and `dataclass_transform` exist for Pyright, which derives the keywords of the call from the constructor; the decorator sits on the metaclass so that the positional `_marker_name` field counts. mypy crashes on a generic `__get__` behind `__call__`, hence the `MYPY` branch. No check here runs Pyright: try a change to these signatures in both.
-- `mypy_plugin.py` gives mypy the same keywords. Only mypy imports it, so nothing in the package may. It uses internal mypy API; `tests/test_mypy_plugin.py` runs mypy over a module whose `# E:` comments are the expected errors. `M` is an alias of `Marker`.
-- A subclass stands for the marker of its parent with the name of the class: `class X(Marker)` equals `Marker("X")`. `marker_key` is the one definition of this identity, used by `MarkerMeta.__eq__`, by `__hash__` and by the search. Two classes match only by identity.
-- An instance without a name (`_marker_name` is `None`) stands for its class: `X(size=1)` is the configured `X`. `same_marker` covers this and is what `==` and the search share. `__init__` stays a plain method: as a descriptor it makes Pyright reject `Marker("a")`.
+- Markers and their classes are immutable (`__setattr__` on both levels). `_frozen` is true on the class, and `MarkerMeta.__call__` and a configuring call give the instance a false one only while it is being made. Library code that has to go around it uses `_set` and `_delete`. `_make_child` is the fast path of every attribute access and has to do what `cls(path)` does.
+- `_bare` holds the annotated fields without a value. They can be set by a call, and reading one raises instead of making a child.
+- Calling a marker returns a copy with fields replaced. The descriptor `MarkerCall` and `dataclass_transform` exist for Pyright, which derives the keywords of the call from the constructor; the decorator sits on the metaclass so that the positional `_marker_name` field counts. mypy crashes on a generic `__get__` behind `__call__`, hence the `MYPY` branch. `uv run pyright` checks them in `tests/pyright_calls.py`, where each `ignore` is an expected error; `tests/test_mypy_plugin.py` is the same for mypy. Try a change to these signatures in both.
+- `mypy_plugin.py` gives mypy the same keywords. Only mypy imports it, so nothing in the package may. It uses internal mypy API and works with mypy 2.x only: the range is in the `mypy` extra, in `_MAJOR` and in the `mypy` job of CI, which needs an entry for each new minor version. Run one with `uv run --isolated --no-default-groups --group test --with "mypy==2.0.*" pytest tests/test_mypy_plugin.py`. `tests/test_mypy_plugin.py` runs mypy over a module whose `# E:` comments are the expected errors. `M` is an alias of `Marker`.
+- A marker is identified by its class and its name (`marker_key`, `same_key`), classes by identity. A subclass is a marker itself, without a name, and so is an instance whose `_marker_name` is `None`: `X(size=1)` is the configured `X`. `==`, `__hash__` and the search follow this. Do not make `class X(Marker)` equal `Marker("X")`: two classes of one name would both equal it and not each other. `__init__` stays a plain method: as a descriptor it makes Pyright reject `Marker("a")`.
 - `exists` is the descriptor `Exists`, so that it works on a class as well. The second argument of its `__get__` is the class of the marker, not the `owner` of a search: the caller passes that one.
 - Unknown public attributes create child markers on instances and on classes (`MarkerMeta.__getattr__`). Every public method added to `Marker` removes that name from the paths; `exists` is one.
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
@@ -49,6 +52,8 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 - `class_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and keeps the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
 - `_walk.py` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike; both end up in `_form`. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments. Live objects are not deduplicated: Python shares equal annotations, so that would lose metadata that a string repeats. Only `type` aliases, equal strings and lists are visited once, which ends recursion.
 - `_expression.py` is the only reader of a metadata expression in a string. It returns live objects, a `_Written` marker (class, name and how to make it), a `_Display` (list, tuple, set or dictionary) or `MISSING`. `is_same_metadata` is the only comparison.
+- What a walk cannot read is yielded as `UNREAD` (types) or as an `_Unread` stand-in (metadata). Only `_check_read` in `introspection.py` looks at it, for `strict`. A new form that is skipped silently has to be reported this way.
+- A text with a module of its own, such as a `ForwardRef` of a `TypedDict`, gets a scope with a `ModuleNamespace`, and the names of the owner are not used.
 - `_names.py` parses strings and finds names. A `Namespace` lists the dictionaries of one owner and lives for one call, so it is no cache. `resolve_type` in `_walk.py` adds the `typing` forms that were imported for type checkers only.
 - A string means what the live annotation means. `tests/test_parity.py` compares the two over lists of metadata expressions and of types: add a new form there first.
 

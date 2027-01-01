@@ -9,5 +9,8 @@ wheels/
 # Coverage data
 .coverage
 
+# Hypothesis examples
+.hypothesis/
+
 # Virtual environments
 .venv

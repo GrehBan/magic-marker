@@ -35,7 +35,11 @@ def get_field_annotations(
 
 
 def find_fields(
-    cls: type[DataclassInstance], target: object, *, shallow: bool = False
+    cls: type[DataclassInstance],
+    target: object,
+    *,
+    shallow: bool = False,
+    strict: bool = False,
 ) -> list[str]:
     """Find the fields of a dataclass that carry metadata.
 
@@ -47,6 +51,7 @@ def find_fields(
         cls: Dataclass whose fields are searched.
         target: Metadata or alias to find.
         shallow: Stay out of containers, as in ``has_metadata``.
+        strict: Report what was not read, as in ``has_metadata``.
 
     Returns:
         Field names in the order of ``dataclasses.fields``.
@@ -57,18 +62,23 @@ def find_fields(
             with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return search_fields(_fields(cls), target, shallow)
+    return search_fields(_fields(cls), target, shallow, strict)
 
 
 def get_field_metadata(
-    cls: type[DataclassInstance], *, shallow: bool = False
+    cls: type[DataclassInstance],
+    *,
+    shallow: bool = False,
+    strict: bool = False,
 ) -> dict[str, tuple[object, ...]]:
     """Return the metadata of every field of a dataclass.
 
     Args:
         cls: Dataclass whose fields are read.
         shallow: Stay out of containers, as in ``has_metadata``.
+        strict: Report what was not read, as in ``get_metadata``.
 
     Returns:
         Metadata by field name, as ``get_metadata`` returns it.
@@ -79,8 +89,9 @@ def get_field_metadata(
             with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
+        UnresolvedAnnotationError: See ``strict``.
     """
-    return read_fields(_fields(cls), shallow)
+    return read_fields(_fields(cls), shallow, strict)
 
 
 def _fields(cls: type[DataclassInstance]) -> list[AnnotatedField]:
