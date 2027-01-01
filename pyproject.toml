@@ -130,7 +130,8 @@ only-include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+# ``tests`` holds the strategies that several test modules share.
+pythonpath = ["src", "tests"]
 addopts = ["--import-mode=importlib"]
 
 [tool.coverage.run]

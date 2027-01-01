@@ -70,7 +70,7 @@ _PARTS = (ast.Constant, ast.List, ast.Tuple, ast.Starred)
 class _Scope:
     """What a part of an annotation is read with."""
 
-    __slots__ = ("bindings", "expanding", "names", "namespace")
+    __slots__ = ("bindings", "expanding", "names", "namespace", "text")
 
     def __init__(
         self,
@@ -78,16 +78,23 @@ class _Scope:
         expanding: frozenset[int],
         names: Mapping[str, object],
         namespace: AnyNamespace | None = None,
+        text: _Scope | None = None,
     ) -> None:
         """Hold type arguments, open aliases and forward reference names.
 
         ``namespace`` replaces that of the owner, for a text that belongs to
-        another module.
+        another module. ``text`` is the scope of strings and ``type`` aliases
+        inside: Python puts no type arguments into them, so they mean the same
+        wherever the alias around them is used.
         """
         self.bindings = bindings
         self.expanding = expanding
         self.names = names
         self.namespace = namespace
+        if text is None:
+            plain = not bindings and not expanding
+            text = self if plain else _Scope({}, frozenset(), names, namespace)
+        self.text: _Scope = text
 
     def inside(
         self, names: Mapping[str, object], namespace: AnyNamespace | None
@@ -158,6 +165,7 @@ class _Walk:
             else:
                 self._form(origin, _OBJECT, get_args(item), scope)
         elif isinstance(item, TypeAliasType):
+            scope = scope.text
             if self._is_new(id(item), item, scope):
                 self._alias_body(item, scope)
                 self._stack.append((ALIAS, item, scope))
@@ -273,6 +281,7 @@ class _Walk:
             scope.expanding | {id(alias)},
             scope.names,
             scope.namespace,
+            scope.text,
         )
         if isinstance(alias, TypeAliasType):
             self._alias_body(alias, inner)
@@ -291,6 +300,7 @@ class _Walk:
 
     def _source(self, source: str, scope: _Scope) -> None:
         """Visit the syntax tree of a string annotation."""
+        scope = scope.text
         if self._is_new(source, source, scope):
             root = parse(source)
             if root is not None:

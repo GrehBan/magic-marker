@@ -378,6 +378,10 @@ OldUnion = Union[T, Annotated[int, inst]]  # noqa: UP007
 OldList = list[Annotated[T, inst]]
 OldPair = dict[Annotated[str, k], T]
 OldOrder = tuple[Annotated[U, k], T, U]
+OldText = tuple[T, "Annotated[int, n]"]
+OldPlain = tuple[T, Plain]
+OldName = tuple[T, "T"]
+OldLoop = tuple[T, "OldLoop[T] | Annotated[int, n]"]  # type: ignore[misc]
 TEXT = "Annotated[int, n]"
 LOOP = list["LOOP | Annotated[int, n]"]  # type: ignore[misc]
 
@@ -436,6 +440,12 @@ FORMS = [
     "OldList[Annotated[int, n]]",
     "OldPair[Annotated[int, n]]",
     "OldOrder[int, Annotated[int, n]]",
+    "tuple[OldText[int], OldText[str]]",
+    "tuple[OldText[int], 'Annotated[int, n]']",
+    "tuple[OldPlain[int], OldPlain[str], Plain]",
+    "OldPlain[Plain]",
+    "OldName[Annotated[int, n]]",
+    "OldLoop[Annotated[int, k]]",
     "TEXT",
     "LOOP",
     "T",
@@ -467,6 +477,9 @@ def test_metadata_repeats_as_often_as_it_is_written() -> None:
     assert get_metadata(pair, Model) == (n, n)
     # A ``type`` alias is read once, which also ends recursive ones.
     assert get_metadata(tuple[Plain, Plain], Model) == (inst,)
+    # A shallow walk follows the argument of a generic one instead.
+    assert get_metadata("Tag[Tag[int]]", Model) == (inst,)
+    assert get_metadata("Tag[Tag[int]]", Model, shallow=True) == (inst, inst)
 
 
 def test_list_that_contains_itself() -> None:
