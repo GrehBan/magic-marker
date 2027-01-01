@@ -1,6 +1,6 @@
 """Properties of searches and extractions, on generated annotations."""
 
-from typing import Any, ForwardRef
+from typing import Annotated, Any, ForwardRef, get_args, get_origin
 
 import pytest
 from hypothesis import assume, example, given
@@ -24,6 +24,7 @@ from annotation_strategies import (
     evaluate,
     evaluate_type,
     metadata_expressions,
+    nested_types,
     same,
     type_expressions,
 )
@@ -145,6 +146,29 @@ def test_generated_type_means_the_same_in_a_string(source: str) -> None:
             assert has_metadata(
                 source, alias, Model, shallow=shallow
             ) is has_metadata(live, alias, Model, shallow=shallow)
+
+
+def _every_mark(annotation: Any) -> list[object]:
+    """Read a live annotation in the simplest way, each part every time."""
+    if get_origin(annotation) is Annotated:
+        inner = _every_mark(annotation.__origin__)
+        return [*inner, *annotation.__metadata__]
+    return [m for part in get_args(annotation) for m in _every_mark(part)]
+
+
+@given(nested_types())
+def test_shared_parts_repeat_their_metadata(source: str) -> None:
+    """Skipping what is known to be empty leaves nothing out."""
+    live = evaluate_type(source)
+    expected = tuple(_every_mark(live))
+
+    assert get_metadata(live, Model) == expected
+    assert get_metadata(source, Model) == expected
+    for target in (names.n, names.k, names.Field.absent):
+        for annotation in (live, source):
+            assert has_metadata(annotation, target, Model) is (
+                target in expected
+            )
 
 
 @given(

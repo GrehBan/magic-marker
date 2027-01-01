@@ -151,14 +151,13 @@ type = "layers"
 layers = [
     "magic_marker.dataclasses | magic_marker.pydantic",
     "magic_marker.introspection",
+    "magic_marker._shortcut",
     "magic_marker._walk",
     "magic_marker._expression",
     "magic_marker.marker",
     "magic_marker._names",
     "magic_marker._compat",
 ]
-# ``Marker.exists`` imports the search inside the method.
-ignored_imports = ["magic_marker.marker -> magic_marker.introspection"]
 
 [tool.pyright]
 include = ["src", "tests/test_typing.py", "tests/pyright_calls.py"]

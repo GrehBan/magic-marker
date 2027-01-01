@@ -15,6 +15,7 @@ from magic_marker import (
     UnresolvedAnnotationError,
     find_fields,
     find_in_mapping,
+    find_unresolved,
     get_field_metadata,
     get_metadata,
     has_metadata,
@@ -92,24 +93,60 @@ def test_strict_reports_what_was_not_read(source: str, part: str) -> None:
     [
         int,
         "int",
+        "typing.Optional[int]",
+        "typing.Required[int]",
+        "typing_extensions.ReadOnly[int]",
         "int | None",
         "dict[str, list[int]]",
         "tuple[int, ...]",
         "Callable[[int], str]",
         "Annotated[int, other]",
         "Annotated[int, 'doc', 5, (1, 2)]",
-        "Literal['x', 'Tree']",
-        "Optional[int]",
+        "typing.Literal['x', 'Tree']",
         "typing.ClassVar[int]",
         Annotated[int, Plain()],
     ],
 )
 def test_strict_accepts_what_is_known(annotation: object) -> None:
-    """Names of ``typing`` may be imported for checkers only."""
+    """The module ``typing`` may be imported for checkers only."""
     assert not has_metadata(annotation, Secret, Model, strict=True)
     assert get_metadata(annotation, Model, strict=True) == get_metadata(
         annotation, Model
     )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Union",
+        "Optional",
+        "ClassVar",
+        "Final",
+        "Required",
+        "NotRequired",
+        "ReadOnly",
+        "Literal",
+    ],
+)
+def test_name_of_a_form_may_be_another_alias(name: str) -> None:
+    """``type Required[T] = Annotated[T, Secret]`` for checkers only."""
+    source = f"{name}[str]"
+
+    assert not has_metadata(source, Secret, Model)
+    for shallow in (False, True):
+        with pytest.raises(UnresolvedAnnotationError) as caught:
+            has_metadata(source, Secret, Model, shallow=shallow, strict=True)
+        assert caught.value.parts == (name,)
+    with pytest.raises(UnresolvedAnnotationError, match=name):
+        get_metadata(source, Model, strict=True)
+
+
+def test_unresolved_form_is_still_read() -> None:
+    """Most likely it is the form, so a marker inside is found."""
+    source = "Required[Annotated[str, Secret]]"
+
+    assert has_metadata(source, Secret, Model, shallow=True, strict=True)
+    assert get_metadata(source, Model) == (Secret,)
 
 
 @pytest.mark.parametrize(
@@ -257,3 +294,86 @@ def test_strict_reports_unquoted_names() -> None:
     assert find_fields(Owner, Secret) == []
     with pytest.raises(UnresolvedAnnotationError, match=r"Missing\.a"):
         find_fields(Owner, Secret, strict=True)
+
+
+class Shop:
+    """A class with several names that exist for checkers only."""
+
+    id: "Annotated[int, Secret]"  # noqa: UP037
+    owner: "Tree"  # type: ignore[name-defined]  # noqa: F821, UP037
+    limit: "Annotated[int, Plain(), make()]"  # type: ignore[valid-type]  # noqa: UP037
+    items: "list[Item] | Tree | Item"  # type: ignore[name-defined]  # noqa: F821, UP037
+
+
+def test_everything_unresolved_is_listed() -> None:
+    """One call tells what a strict search would stop at, one by one."""
+    assert find_unresolved(Shop) == {
+        "owner": ("Tree",),
+        "limit": ("make()",),
+        "items": ("Item", "Tree"),
+    }
+    assert find_unresolved(Shop, shallow=True) == {
+        "owner": ("Tree",),
+        "limit": ("make()",),
+        "items": ("Tree", "Item"),
+    }
+    assert find_unresolved(Plain) == {}
+
+
+@pytest.mark.parametrize(
+    ("cls", "find"),
+    [
+        (User, find_unresolved),
+        (Account, dc.find_unresolved),
+        (Form, pd.find_unresolved),
+    ],
+    ids=["class", "dataclass", "pydantic"],
+)
+def test_unresolved_parts_of_each_kind_of_class(
+    cls: type, find: Callable[..., Any]
+) -> None:
+    """The adapters have the function too."""
+    assert find(cls) == {"password": ("Secert",)}
+    with pytest.raises(TypeError, match="expected a class"):
+        find(None)
+
+
+class Failing:
+    """Aliases that fail with something else than a missing name."""
+
+    type Attribute = Annotated[sys.missing, other]  # type: ignore[name-defined]
+    type Type = Annotated[int[str], other]  # type: ignore[type-arg]
+    type Value = Annotated[int, 1 / 0]
+
+
+@pytest.mark.parametrize("name", ["Attribute", "Type", "Value"])
+def test_alias_that_raises_does_not_stop_the_search(name: str) -> None:
+    """Evaluating an alias runs its code, which may raise anything."""
+    alias = vars(Failing)[name]
+    annotations = {"broken": alias, "good": Annotated[int, Secret]}
+
+    assert find_in_mapping(annotations, Secret, Model) == ["good"]
+    assert find_in_mapping(annotations, alias, Model) == ["broken"]
+
+
+def test_alias_that_raises_is_reported() -> None:
+    """Nobody knows what it would have been."""
+    alias = vars(Failing)["Value"]
+
+    with pytest.raises(UnresolvedAnnotationError, match="'Value'"):
+        has_metadata(alias, Secret, Model, strict=True)
+
+
+type UnknownDefault[X = Undefined] = X | None  # type: ignore[name-defined]  # noqa: F821
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+def test_default_of_a_parameter_is_reported(shallow: bool) -> None:
+    """It matters only if there is no argument."""
+    for annotation in ("UnknownDefault[()]", UnknownDefault[()]):  # type: ignore[misc]
+        assert not has_metadata(annotation, Secret, Model, shallow=shallow)
+        with pytest.raises(UnresolvedAnnotationError, match="'X'"):
+            has_metadata(
+                annotation, Secret, Model, shallow=shallow, strict=True
+            )
+    assert not has_metadata("UnknownDefault[int]", Secret, Model, strict=True)

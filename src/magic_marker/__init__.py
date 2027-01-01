@@ -5,6 +5,7 @@ from magic_marker.introspection import (
     UnresolvedAnnotationError,
     find_fields,
     find_in_mapping,
+    find_unresolved,
     get_field_annotations,
     get_field_metadata,
     get_metadata,
@@ -23,6 +24,7 @@ __all__ = [
     "has_metadata",
     "find_in_mapping",
     "find_fields",
+    "find_unresolved",
     "is_classvar",
     # Extraction: one annotation, a class
     "get_metadata",

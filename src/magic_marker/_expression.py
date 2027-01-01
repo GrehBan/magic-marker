@@ -9,24 +9,24 @@ import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from functools import partial
 from types import FunctionType
-from typing import Final, ForwardRef, cast
+from typing import Any, Final, ForwardRef, cast
 
 from magic_marker._names import (
     MISSING,
     AnnotationTooComplexError,
     class_member,
     member,
+    name_parts,
 )
-from magic_marker.marker import Marker, marker_key, same_key
+from magic_marker.marker import Marker, MarkerMeta
 
 type Lookup = Callable[[str], object]
 
 # Types whose ``==`` is known to be harmless.
-_CONSTANTS = frozenset((str, bytes, int, float, complex, bool))
+_CONSTANTS = (str, int, bool, float, bytes, complex)
 
 # Tells that live access to an attribute would create a child marker.
 _CHILD: Final = object()
-
 
 _NO_FIELDS: Mapping[str | None, object] = {}
 
@@ -40,13 +40,13 @@ class _Written:
         self,
         cls: type[Marker],
         name: str | None,
-        make: Callable[[], object] | None,
+        make: "Callable[[_Written], object] | None",
         fields: Mapping[str | None, object] = _NO_FIELDS,
     ) -> None:
         """Take ``make`` to create it, if the string leaves nothing unknown.
 
-        ``fields`` are those that calls set, ``None`` if there are unknown
-        ones.
+        ``make`` is called with this object. ``fields`` are those that calls
+        set, ``None`` if there are unknown ones.
         """
         self.cls = cls
         self.name = name
@@ -80,6 +80,10 @@ class _Unread:
         self.lookup = lookup
 
 
+# What stands in for an object that a string describes or that is unknown.
+_STAND_INS = (_Written, _Display, _Unread)
+
+
 def read_metadata(nodes: Iterable[ast.expr], lookup: Lookup) -> list[object]:
     """Read metadata expressions.
 
@@ -96,16 +100,32 @@ def read_metadata(nodes: Iterable[ast.expr], lookup: Lookup) -> list[object]:
     found: list[object] = []
     try:
         for node in nodes:
-            for value in _items((node,), lookup):
-                if value is MISSING:
-                    found.append(_Unread(node, lookup))
-                    continue
-                if isinstance(value, (_Written, _Display)):
-                    value.node = node
-                found.append(value)
+            if type(node) is ast.Name:
+                value = lookup(node.id)
+            elif type(node) is ast.Starred:
+                found += _unpack(node, lookup)
+                continue
+            else:
+                value = _read(node, lookup)
+            if value is MISSING:
+                value = _Unread(node, lookup)
+            elif isinstance(value, (_Written, _Display)):
+                value.node = node
+            found.append(value)
     except RecursionError as error:
         raise AnnotationTooComplexError(str(error)) from error
     return found
+
+
+def _unpack(node: ast.Starred, lookup: Lookup) -> Iterator[object]:
+    """Read the items of ``*metadata``, like ``read_metadata``."""
+    for value in _items((node,), lookup):
+        if value is MISSING:
+            yield _Unread(node, lookup)
+            continue
+        if isinstance(value, (_Written, _Display)):
+            value.node = node
+        yield value
 
 
 def unread_source(value: object, *, extract: bool) -> str | None:
@@ -123,7 +143,7 @@ def unread_source(value: object, *, extract: bool) -> str | None:
     elif (
         not extract
         or not isinstance(value, (_Written, _Display))
-        or _is_known(value)
+        or is_known(value)
     ):
         return None
     return _unparse(cast("ast.expr", value.node))
@@ -134,6 +154,14 @@ def type_source(value: object) -> str:
     if isinstance(value, str):
         return value
     return _unparse(cast("ast.expr", value))
+
+
+def source_key(node: ast.expr) -> str:
+    """Return a text that is equal for expressions written alike."""
+    try:
+        return ast.dump(node)
+    except RecursionError as error:
+        raise AnnotationTooComplexError(str(error)) from error
 
 
 def _unparse(node: ast.expr) -> str:
@@ -158,22 +186,47 @@ def make_metadata(values: Iterable[object]) -> tuple[object, ...]:
     Raises:
         AnnotationTooComplexError: An expression is nested too deeply.
     """
+    made: list[object] = []
     try:
-        return tuple(_make(value) for value in values if _is_known(value))
+        for value in values:
+            if isinstance(value, _STAND_INS):
+                if not is_known(value):
+                    continue
+                value = _make(value)
+            made.append(value)
     except RecursionError as error:
         raise AnnotationTooComplexError(str(error)) from error
+    return tuple(made)
 
 
 def is_same_metadata(item: object, target: object) -> bool:
     """Compare metadata without invoking arbitrary ``__eq__`` methods."""
     if item is target:
         return True
-    if isinstance(item, _Written):
-        return same_key((item.cls, item.name), marker_key(target))
-    if type(item) in _CONSTANTS:
+    kind = type(item)
+    if kind is type(target):
+        if isinstance(item, Marker):
+            other: Any = target
+            return bool(item._marker_name == other._marker_name)
         # Equal constants need not be one object.
-        return type(item) is type(target) and item == target
-    return same_key(marker_key(item), marker_key(target))
+        return any(kind is constant for constant in _CONSTANTS) and (
+            item == target
+        )
+    cls: object
+    if isinstance(item, _Written):
+        cls, name = item.cls, item.name
+    elif isinstance(item, Marker):
+        cls, name = kind, item._marker_name
+    else:
+        # A class is its own marker without a name.
+        cls, name = item, None
+    if cls is target:
+        return name is None and isinstance(target, MarkerMeta)
+    return (
+        cls is type(target)
+        and isinstance(target, Marker)
+        and target._marker_name == name
+    )
 
 
 def _items(nodes: Iterable[ast.expr], lookup: Lookup) -> Iterator[object]:
@@ -191,12 +244,31 @@ def _items(nodes: Iterable[ast.expr], lookup: Lookup) -> Iterator[object]:
             yield MISSING
 
 
-def _read(node: ast.expr, lookup: Lookup) -> object:
-    """Follow attributes and calls from the name they start with."""
-    if isinstance(node, ast.Name):
+def _read(node: Any, lookup: Lookup) -> object:
+    """Read one expression. No node has a subclass, so types are compared."""
+    kind = type(node)
+    if kind is ast.Name:
         return lookup(node.id)
-    if isinstance(node, ast.Constant):
-        return node.value
+    if kind is ast.Constant:
+        return cast("object", node.value)
+    if kind is ast.Attribute and (parts := name_parts(node)):
+        return read_path(parts, lookup)
+    if kind is ast.Call and type(node.func) is not ast.Call:
+        value = _read(node.func, lookup)
+        return value if value is MISSING else _call(value, node, lookup)
+    return _read_steps(node, lookup)
+
+
+def read_path(names: list[str], lookup: Lookup) -> object:
+    """Read a name and the attributes after it, like ``read_metadata``."""
+    value = lookup(names[0])
+    if value is MISSING or len(names) == 1:
+        return value
+    return _attributes(value, names[1:])
+
+
+def _read_steps(node: ast.expr, lookup: Lookup) -> object:
+    """Follow attributes and calls from the name they start with."""
     steps: list[ast.Call | list[str]] = []
     while isinstance(node, (ast.Attribute, ast.Call)):
         if isinstance(node, ast.Call):
@@ -251,19 +323,19 @@ def _build_dict(items: list[object]) -> object:
     return dict(zip(items[::2], items[1::2], strict=True))
 
 
-def _is_known(value: object) -> bool:
+def is_known(value: object) -> bool:
     """Check that nothing about a value is left unknown."""
     if isinstance(value, _Written):
         return value.make is not None
     if isinstance(value, _Display):
-        return all(map(_is_known, value.items))
+        return all(map(is_known, value.items))
     return value is not MISSING and not isinstance(value, _Unread)
 
 
 def _make(value: object) -> object:
     """Create what is only written. Live objects are returned."""
     if isinstance(value, _Written) and value.make is not None:
-        return value.make()
+        return value.make(value)
     if isinstance(value, _Display):
         return value.build([_make(item) for item in value.items])
     return value
@@ -271,17 +343,17 @@ def _make(value: object) -> object:
 
 def _marker_class(value: object) -> type[Marker] | None:
     """Return the class of a marker, or a marker class itself."""
-    if isinstance(value, _Written):
-        return value.cls
+    if isinstance(value, MarkerMeta):
+        return cast("type[Marker]", value)
     if isinstance(value, Marker):
         return type(value)
-    if isinstance(value, type) and issubclass(value, Marker):
-        return value
-    return None
+    return value.cls if isinstance(value, _Written) else None
 
 
 def _marker_name(value: object) -> str | None:
     """Return the name of a marker. A class has none."""
+    if isinstance(value, MarkerMeta):
+        return None
     if isinstance(value, _Written):
         return value.name
     return value._marker_name if isinstance(value, Marker) else None
@@ -292,33 +364,46 @@ def _call(value: object, call: ast.Call, lookup: Lookup) -> object:
     cls = _marker_class(value)
     if cls is None:
         return MISSING
-    arguments = list(_items(call.args, lookup))
+    arguments = list(_items(call.args, lookup)) if call.args else []
     # ``None`` stands for ``**options``.
     keywords = {k.arg: _read(k.value, lookup) for k in call.keywords}
     make = None
-    parts = [value, *arguments, *keywords.values()]
-    if None not in keywords and all(map(_is_known, parts)):
+    if (
+        None not in keywords
+        and is_known(value)
+        and (_are_known(arguments) and _are_known(keywords.values()))
+    ):
         named = cast("dict[str, object]", keywords)
         make = partial(_make_call, value, arguments, named)
     if value is cls:
         return _construct(cls, arguments, keywords, make)
-    if class_member(cls, "__call__") is not vars(Marker)["__call__"]:
+    if cls._has_own_call:
         return MISSING
     # An unknown argument may be ``*options`` without any options.
-    if any(argument is not MISSING for argument in arguments):
+    if arguments and any(item is not MISSING for item in arguments):
         raise TypeError("Only keyword arguments are allowed")
     _check_fields(value, cls, keywords)
-    fields: dict[str | None, object] = {}
     if isinstance(value, _Written):
-        fields.update(value.fields)
-    elif isinstance(value, Marker):
-        fields.update(value._fields().items())
-    fields.update(keywords)
-    return _Written(cls, _marker_name(value), make, fields)
+        return _Written(cls, value.name, make, {**value.fields, **keywords})
+    marker = cast("Marker", value)
+    fields = cast("dict[str | None, object]", marker._fields())
+    return _Written(cls, marker._marker_name, make, fields | keywords)
+
+
+def _are_known(values: Iterable[object]) -> bool:
+    """Check that nothing about some values is left unknown."""
+    for value in values:
+        if value is MISSING or isinstance(value, _STAND_INS):
+            if not is_known(value):
+                return False
+    return True
 
 
 def _make_call(
-    value: object, arguments: list[object], keywords: dict[str, object]
+    value: object,
+    arguments: list[object],
+    keywords: dict[str, object],
+    _written: _Written,
 ) -> object:
     """Make a call whose arguments are all known."""
     function = cast("Callable[..., object]", _make(value))
@@ -332,7 +417,7 @@ def _construct(
     cls: type[Marker],
     arguments: list[object],
     keywords: dict[str | None, object],
-    make: Callable[[], object] | None,
+    make: Callable[[_Written], object] | None,
 ) -> object:
     """Read a call of a marker class."""
     init = class_member(cls, "__init__")
@@ -358,6 +443,8 @@ def _construct(
             raise TypeError("Marker needs a name")
         return _Written(cls, None, make, fields)
     if not isinstance(name, str):
+        if name is not MISSING and init is vars(Marker)["__init__"]:
+            raise TypeError("the name of a marker is a string")
         return MISSING
     cls._check_path(name)
     return _Written(cls, name, make, fields)
@@ -385,9 +472,11 @@ def _first_parameter(init: object) -> str | None:
 
 
 def _check_fields(
-    value: object, cls: type[Marker], keywords: Iterable[str | None]
+    value: object, cls: type[Marker], keywords: Mapping[str | None, object]
 ) -> None:
     """Reject the keywords that a live marker would reject."""
+    if keywords.keys() <= cls._plain_fields:
+        return
     for key in keywords:
         if key is None:
             continue
@@ -414,6 +503,32 @@ def _attributes(value: object, names: list[str]) -> object:
     Raises:
         UnknownMarkerError: A marker class does not declare the path.
     """
+    prefix = own = None
+    if isinstance(value, MarkerMeta):
+        cls = cast("type[Marker]", value)
+    elif isinstance(value, Marker):
+        cls, prefix, own = type(value), value._marker_name, value.__dict__
+    elif isinstance(value, _Written):
+        cls, prefix = value.cls, value.name
+    else:
+        return _follow(value, names)
+    path = ".".join(names)
+    taken = cls._taken
+    if (
+        taken is not None
+        and taken.isdisjoint(names)
+        and path[0] != "_"
+        and "._" not in path
+        # An attribute that this marker has and its class has not.
+        and (own is None or names[0] not in own)
+    ):
+        # The usual case: each name makes a child of the one before.
+        return _written_child(cls, prefix, path)
+    return _follow(value, names)
+
+
+def _follow(value: object, names: list[str]) -> object:
+    """Read attributes one by one."""
     child: list[str] = []
     cls = _marker_class(value)
     for name in names:
@@ -435,10 +550,23 @@ def _attributes(value: object, names: list[str]) -> object:
             cls = _marker_class(value)
     if cls is None or not child:
         return value
-    prefix = _marker_name(value)
-    path = ".".join(child if prefix is None else [prefix, *child])
-    cls._check_path(path)
-    return _Written(cls, path, partial(cls, path))
+    return _written_child(cls, _marker_name(value), ".".join(child))
+
+
+def _written_child(
+    cls: type[Marker], prefix: str | None, path: str
+) -> _Written:
+    """Describe the marker that a path leads to."""
+    if prefix is not None:
+        path = f"{prefix}.{path}"
+    if cls._paths is not None:
+        cls._check_path(path)
+    return _Written(cls, path, _make_child)
+
+
+def _make_child(written: _Written) -> object:
+    """Create a marker that the string only names."""
+    return written.cls(written.name)
 
 
 def _marker_attribute(value: object, cls: type[Marker], name: str) -> object:

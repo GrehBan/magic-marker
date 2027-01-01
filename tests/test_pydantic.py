@@ -1,14 +1,16 @@
 """Tests for the search of pydantic model fields."""
 
 import sys
+from collections.abc import Callable
 from types import ModuleType
-from typing import Annotated, ClassVar
+from typing import Annotated, Any, ClassVar
 
 import pytest
 from pydantic import BaseModel, Field
 
 from magic_marker import Marker, UnknownMarkerError
 from magic_marker.pydantic import (
+    _forward_texts,
     find_fields,
     get_field_annotations,
     get_field_metadata,
@@ -331,3 +333,29 @@ def test_redeclared_field_has_the_meaning_of_the_subclass(
 
     assert find_fields(module.Child, module.tag) == ["f"]
     assert find_fields(module.Child, base_tag) == []
+
+
+def test_texts_of_a_nested_alias_take_no_exponential_time() -> None:
+    """``Pair`` nested n times has 2**n ways to its argument."""
+    nested: Any = Callable[["Text"], int]  # noqa: F821
+    for _ in range(60):
+        nested = tuple[nested, nested]
+
+    assert _forward_texts(nested) == ["Text"]
+
+
+type Maybe[X] = X | None
+
+
+class Shallow(BaseModel):
+    """A field that takes a walk, with metadata that pydantic keeps apart."""
+
+    value: Annotated[Maybe[int], secret]
+
+
+def test_metadata_of_a_field_that_takes_a_walk() -> None:
+    """Both parts of the field are read."""
+    for shallow in (False, True):
+        assert find_fields(Shallow, secret, shallow=shallow) == ["value"]
+        found = get_field_metadata(Shallow, shallow=shallow)
+        assert found == {"value": (secret,)}

@@ -5,6 +5,7 @@ the dictionaries of classes and modules.
 """
 
 import ast
+import builtins
 import sys
 from collections.abc import Mapping
 from functools import lru_cache
@@ -24,6 +25,7 @@ class _Missing:
 
 # A plain object, because the ``sentinel`` builtin needs Python 3.15.
 MISSING: Final = _Missing()
+BUILTINS: Mapping[str, object] = vars(builtins)
 
 
 class AnnotationTooComplexError(ValueError):
@@ -57,8 +59,10 @@ def parse(source: str) -> ast.expr | None:
     The trees are shared and read-only. Never cache owners, resolved names or
     matches with them.
     """
+    # ``*args: *Ts`` has an annotation that is no expression by itself.
+    source = source.strip().removeprefix("*").lstrip()
     try:
-        return ast.parse(source.strip(), mode="eval").body
+        return ast.parse(source, mode="eval").body
     except (RecursionError, MemoryError) as error:
         raise AnnotationTooComplexError(str(error)) from error
     except SyntaxError as error:
@@ -85,6 +89,12 @@ def name_parts(node: ast.AST) -> list[str] | None:
     return parts
 
 
+def check_class(cls: object) -> None:
+    """Raise ``TypeError`` for an instance, whose class may be meant."""
+    if not isinstance(cls, type):
+        raise TypeError(f"expected a class, got {cls!r}")
+
+
 _EMPTY: Mapping[str, object] = {}
 
 
@@ -102,22 +112,41 @@ class Namespace:
         """Look at ``owner`` and its bases only when names need it."""
         self.owner = owner
         self._names: Mapping[str, object] | None = None
-        self._parameters = _EMPTY
-        self._module = _EMPTY
         self._bases: list[tuple[Mapping[str, object], bool]] | None = None
 
+    @property
+    def module(self) -> str | None:
+        """Return the name of the module that the owner is defined in."""
+        return getattr(self.owner, "__module__", None)
+
+    def find(self, name: str) -> object:
+        """Return what evaluating the name would give, or ``MISSING``."""
+        names = self._names
+        if names is None:
+            names = self._read_owner()
+        if name in names:
+            return names[name]
+        if name in self._parameters:
+            return self._parameters[name]
+        if name in self._module:
+            return self._module[name]
+        if self._bases is None:
+            self._bases = self._read_bases()
+        for names, _ in self._bases:
+            if name in names:
+                return names[name]
+        return BUILTINS.get(name, MISSING)
+
     def lookup(self, name: str) -> tuple[object, bool]:
-        """Return a value or ``MISSING``, and whether a module holds it."""
-        if self._names is None:
-            owner = self.owner
-            self._names = vars(owner)
-            parameters = self._names.get("__type_params__")
-            if isinstance(parameters, tuple) and parameters:
-                self._parameters = {p.__name__: p for p in parameters}
-            module = sys.modules.get(owner.__module__)
-            self._module = _EMPTY if module is None else vars(module)
-        if name in self._names:
-            return self._names[name], False
+        """Return a value or ``MISSING``, and whether a module holds it.
+
+        This is ``find`` without the builtins. Both are called for each name.
+        """
+        names = self._names
+        if names is None:
+            names = self._read_owner()
+        if name in names:
+            return names[name], False
         if name in self._parameters:
             return self._parameters[name], True
         if name in self._module:
@@ -128,6 +157,21 @@ class Namespace:
             if name in names:
                 return names[name], in_module
         return MISSING, False
+
+    def _read_owner(self) -> Mapping[str, object]:
+        """Read the dictionaries of the owner and of its module."""
+        owner = self.owner
+        if not isinstance(owner, type):
+            check_class(owner)
+        names = self._names = owner.__dict__
+        self._parameters = _EMPTY
+        if "__type_params__" in names:
+            parameters = names["__type_params__"]
+            if isinstance(parameters, tuple):
+                self._parameters = {p.__name__: p for p in parameters}
+        module = sys.modules.get(owner.__module__)
+        self._module = _EMPTY if module is None else module.__dict__
+        return names
 
     def _read_bases(self) -> list[tuple[Mapping[str, object], bool]]:
         """List the dictionaries of the base classes, each module once.
@@ -153,16 +197,23 @@ class Namespace:
 class ModuleNamespace:
     """Find names in one module only, where a text says it belongs."""
 
-    __slots__ = ("_names",)
+    __slots__ = ("_names", "module")
 
     def __init__(self, module: str | None) -> None:
         """Read nothing from a module that is not loaded."""
+        self.module = module
         loaded = sys.modules.get(module) if module else None
         self._names = _EMPTY if loaded is None else vars(loaded)
 
     def lookup(self, name: str) -> tuple[object, bool]:
         """Return a value or ``MISSING``, and whether a module holds it."""
         return self._names.get(name, MISSING), True
+
+    def find(self, name: str) -> object:
+        """Return what evaluating the name would give, or ``MISSING``."""
+        if name in self._names:
+            return self._names[name]
+        return BUILTINS.get(name, MISSING)
 
 
 def member(container: object, name: str) -> tuple[object, bool]:

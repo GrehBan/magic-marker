@@ -3,11 +3,13 @@
 import copy
 import keyword
 import pickle
+from decimal import Decimal
 from itertools import product
+from types import MappingProxyType
 from typing import Annotated, Any
 
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from annotation_strategies import (
@@ -31,6 +33,16 @@ class Slotted(Marker):
     size: object
 
 
+class Pocket:
+    """A base with a slot that is no marker class."""
+
+    __slots__ = ("size",)
+
+
+class Mixed(Marker, Pocket):
+    """A marker class with the slot of another base."""
+
+
 def _twin() -> type[Marker]:
     """Make another class with the name of ``Sub``."""
     return type(Marker)("Sub", (Field,), {"__module__": __name__})
@@ -42,7 +54,10 @@ FIELDS: dict[type[Marker], tuple[str, ...]] = {
     Bare: ("size",),
     Rated: ("rate",),
     Slotted: ("size",),
+    Mixed: ("size",),
 }
+# ``Rated`` may be equal to its class, which cannot tell the fields.
+HASHED = {cls: names for cls, names in FIELDS.items() if cls is not Rated}
 TWINS = {_twin(): ("size", "tag"), _twin(): ("size", "tag")}
 # Few of them, so that equal markers are common.
 PATHS = st.sampled_from([None, "a", "b", "a.b"])
@@ -87,7 +102,7 @@ def _meaning(value: Any) -> tuple[object, ...]:
     """Say what makes a marker: the class, and its path with the fields."""
     marker = value() if isinstance(value, type) else value
     fields = dict(vars(marker))
-    if isinstance(marker, Slotted):
+    if isinstance(marker, (Slotted, Mixed)):
         fields["size"] = getattr(marker, "size", "no value")
     return id(type(marker)), fields
 
@@ -112,6 +127,55 @@ def test_equality_is_an_equivalence(items: list[Any]) -> None:
     assert len(set(items)) == len(set(backwards))
 
 
+@given(markers(HASHED), markers(HASHED))
+def test_different_markers_hash_apart(one: Marker, other: Marker) -> None:
+    """Otherwise the cache of ``typing`` compares them one by one."""
+    assume(one != other)
+    assert hash(one) != hash(other)
+
+
+# Equal values of different types. Some of them cannot be hashed.
+TWO_FORMS: list[tuple[Any, Any]] = [
+    (0, False),
+    (1, Decimal(1)),
+    ("a", "a"),
+    (b"a", bytearray(b"a")),
+    (memoryview(b"a"), b"a"),
+    ({1}, frozenset({1})),
+    (frozenset({1}), {1: 0}.keys()),
+    ({}, MappingProxyType({})),
+    ([1], [True]),
+    (Field, Field()),
+    (Rated, Rated(rate=0)),
+]
+
+
+def _inside(pairs: list[tuple[Any, Any]]) -> tuple[Any, Any]:
+    """Put equal values into equal tuples."""
+    return tuple(a for a, _ in pairs), tuple(b for _, b in pairs)
+
+
+@given(
+    st.recursive(
+        st.sampled_from(TWO_FORMS),
+        lambda pairs: st.one_of(
+            st.lists(pairs, max_size=3).map(_inside),
+            pairs.map(lambda p: (Field.a(size=p[0]), Field.a(size=p[1]))),
+        ),
+        max_leaves=5,
+    ),
+    st.sampled_from([Field, Field.b, Slotted.a, Rated("a")]),
+)
+def test_equal_values_hash_alike(pair: tuple[Any, Any], marker: Any) -> None:
+    """However they are nested, and whether or not they can be hashed."""
+    name = "rate" if isinstance(marker, Rated) else "size"
+    make = marker if isinstance(marker, type) else marker.__call__
+    one, other = (make(**{name: value}) for value in pair)
+
+    assert one == other
+    assert hash(one) == hash(other)
+
+
 @given(markers())
 def test_copies_are_equal(marker: Marker) -> None:
     """However a marker is copied, its class and its fields stay."""
@@ -119,7 +183,7 @@ def test_copies_are_equal(marker: Marker) -> None:
         copy.copy(marker),
         copy.deepcopy(marker),
         pickle.loads(pickle.dumps(marker)),
-        evaluate(repr(marker), Sub=Sub, Slotted=Slotted),
+        evaluate(repr(marker), Sub=Sub, Slotted=Slotted, Mixed=Mixed),
         marker(),
     ):
         assert made == marker

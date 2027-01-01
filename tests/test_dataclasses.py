@@ -7,6 +7,7 @@ from typing import Annotated, ClassVar
 
 import pytest
 
+import magic_marker
 from magic_marker import Marker, UnknownMarkerError
 from magic_marker.dataclasses import (
     find_fields,
@@ -160,3 +161,28 @@ def test_rejects_a_plain_class() -> None:
             Plain,  # type: ignore[arg-type]
             secret,
         )
+
+
+def test_field_of_a_diamond_is_the_one_in_effect() -> None:
+    """A dataclass does not follow the MRO here, and the search follows it."""
+    secret = Marker("secret")
+
+    @dataclass
+    class Top:
+        value: Annotated[int, secret] = 1
+
+    @dataclass
+    class Left(Top):
+        pass
+
+    @dataclass
+    class Right(Top):
+        value: int = 2
+
+    @dataclass
+    class Bottom(Left, Right):
+        pass
+
+    assert Bottom().value == 1
+    assert find_fields(Bottom, secret) == ["value"]
+    assert magic_marker.find_fields(Bottom, secret) == []

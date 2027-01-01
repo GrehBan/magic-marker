@@ -6,19 +6,34 @@ A strategy returns source text. What the text means is never worked out here:
 
 import typing
 from collections.abc import Callable
+from dataclasses import InitVar
 from typing import (
     Annotated,
     Any,
     ClassVar,
     Generic,
+    Literal,
     NamedTuple,
+    ParamSpec,
     TypeVar,
+    TypeVarTuple,
+    Union,
 )
 
 from hypothesis import assume
 from hypothesis import strategies as st
 
 from magic_marker import Marker
+
+# The sources use these, which no linter can see.
+__all__ = [
+    "Callable",
+    "ClassVar",
+    "InitVar",
+    "Literal",
+    "Union",
+    "typing",
+]
 
 # What a string must never run.
 CALLS: list[str] = []
@@ -96,6 +111,9 @@ UNSHARED: list[object] = []
 n = Field.n
 k = Field.k
 T = TypeVar("T")
+Ts = TypeVarTuple("Ts")
+P = ParamSpec("P")
+D = TypeVar("D", default=Annotated[int, k])
 
 type Plain = Annotated[int, inst]
 type Tag[X] = Annotated[X, inst]
@@ -103,19 +121,25 @@ type Drop[X] = int
 type Nested[X] = Tag[X] | None
 type Two[X, Y] = dict[Y, Annotated[X, k]]
 type Recursive[X] = X | list[Recursive[X]]
+type Second[X, Y] = Y
+type Either[X, Y = Annotated[int, k]] = X | Y
 
 Old = Annotated[T, inst]
 OldList = list[Annotated[T, inst]]
 OldPair = dict[Annotated[str, k], T]
+OldTwice = tuple[T, T]
 OldText = tuple[T, "Annotated[int, n]", "T"]
 OldPlain = tuple[T, Plain]
+OldRow = tuple[T, *Ts]
+OldCall = Callable[P, T]
+OldPreset = dict[T, D]
 
 
 class Box(Generic[T]):
     """A generic class."""
 
 
-ALIASES = (Plain, Tag, Drop, Nested, Two, Recursive)
+ALIASES = (Plain, Tag, Drop, Nested, Two, Recursive, Second, Either)
 
 
 def evaluate(source: str, **names: object) -> Any:
@@ -424,6 +448,11 @@ _ONE = [
     "OldPair[{}]",
     "OldText[{}]",
     "OldPlain[{}]",
+    "OldTwice[{}]",
+    "OldRow[{}]",
+    "OldPreset[{}]",
+    "Either[{}]",
+    "tuple[InitVar[{}]]",
 ]
 _TWO = [
     "dict[{}, {}]",
@@ -431,6 +460,10 @@ _TWO = [
     "Callable[[{}], {}]",
     "typing.Callable[[{}], {}]",
     "Two[{}, {}]",
+    "Second[{}, {}]",
+    "OldRow[int, {}, {}]",
+    "OldCall[[{}], {}]",
+    "OldPreset[{}, {}]",
     "tuple[OldText[{}], OldText[{}]]",
     "tuple[OldPlain[{}], Plain, {}]",
 ]
@@ -470,8 +503,18 @@ def type_expressions(draw: st.DrawFn, depth: int = 4) -> str:
     return build(depth)
 
 
-Union = typing.Union
-Literal = typing.Literal
+def nested_types() -> st.SearchStrategy[str]:
+    """Write types without what is read once: aliases and quotes."""
+    return st.recursive(
+        st.sampled_from(["int", "Annotated[int, n]", "Annotated[str, k]"]),
+        lambda inner: st.one_of(
+            st.builds("OldTwice[{}]".format, inner),
+            st.builds("OldList[{}]".format, inner),
+            st.builds("Annotated[{}, n]".format, inner),
+            st.builds("dict[{}, {}]".format, inner, inner),
+        ),
+        max_leaves=8,
+    )
 
 
 def annotation_sources() -> st.SearchStrategy[str]:
@@ -508,7 +551,3 @@ def annotation_text() -> st.SearchStrategy[str]:
         _GARBAGE.map("list[{}]".format),
         st.text(max_size=20),
     )
-
-
-assert ClassVar  # Used by the sources only.
-assert Callable

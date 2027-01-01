@@ -9,6 +9,61 @@ Before 1.0 a minor version may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `find_unresolved(cls)`, also in both adapters, lists everything that a search
+  cannot read in a class. A strict search stops at the first such field.
+
+### Changed
+
+- **A strict search no longer trusts an unknown name because `typing` has it.**
+  `Required[str]` with `Required` imported for type checkers only is an error
+  now, as it may be an alias that carries the marker. `typing.Required` is not.
+- `InitVar` is a type qualifier, so a shallow search looks through it.
+- The name of a marker has to be a string: `MaxLen(80)` raises `TypeError` and
+  says to use a keyword. Before, it made a marker that no search found.
+- An `owner` that is not a class raises `TypeError` instead of an
+  `AttributeError` about `__mro__`.
+- Searches are two to five times as fast as in 0.2.0, and so is the first one in a
+  class with string annotations. A string is not parsed if it only names classes,
+  or if it is `Annotated[...]` with nothing but names and paths inside.
+- `@dataclass` on a marker class raises `TypeError` at once. Before, making a
+  marker failed with a misleading message.
+
+### Fixed
+
+- A search took exponential time for nested aliases that use a parameter twice,
+  such as `Pair = tuple[T, T]`: 4.6 s for 20 levels. So did an extraction that
+  found nothing.
+- So did a shallow search of `type` aliases that each use the previous one twice:
+  3 s for a chain of 18.
+- An inherited field of a pydantic model took exponential time in the same way, and
+  a string among the parameters of its `Callable` was overlooked.
+- Aliases with `*Ts` or `**P`, such as `Row = tuple[*Ts]`, lost the metadata of
+  their arguments in a string.
+- The default of a type parameter was not read.
+- `get_metadata` returned the metadata of `"A | A"` twice, where Python merges equal
+  members.
+- A quoted name inside a `type` alias from another module was looked up in the
+  class that uses the alias, where it may be another marker.
+- A string that starts with a star, as in `*args: "*tuple[...]"`, was not read.
+- Metadata in an unquoted `InitVar[...]` was not found, even with `strict=True`.
+- A `type` alias that raises something else than `NameError`, such as
+  `type Bad = module.Missing`, broke the whole search.
+- Reading a `functools.cached_property` of a marker changed its `repr` and
+  equality, and a configured copy kept the old value.
+- Markers that differ only in their fields had the same hash, and `typing` keeps
+  annotations in a cache. With 130 different `Column(name=...)`, each
+  `Annotated[...]` took 150 µs and the first search in a pydantic model 160 µs.
+  Now it is 4 µs and 10 µs. A constructor that puts the marker into a set or a
+  dictionary has to do so after the last field is set.
+- `repr` and `==` of a marker with an empty slot never ended, unless the slot was
+  annotated. Neither did `deepcopy` and `pickle` if the slot came from a base
+  that is no marker class.
+- A class that gives the slot of its base a value was not equal to its own marker.
+- Inside its constructor a marker was equal to no other one, and its `repr` showed
+  `_frozen`.
+
 ## [0.2.0] - 2027-01-01
 
 Almost the whole API is new. Code written for 0.1.0 needs the changes listed
@@ -111,5 +166,6 @@ The first version, never published as a package. It needed Python 3.15.
 - `is_classvar` and `declared_annotations`.
 - `MarkerRegistry`, and helpers that list and resolve the names in a string.
 
-[Unreleased]: https://github.com/GrehBan/magic-marker/commits/master
+[Unreleased]: https://github.com/GrehBan/magic-marker/compare/a772fc3...master
+[0.2.0]: https://github.com/GrehBan/magic-marker/compare/4fff6c8...a772fc3
 [0.1.0]: https://github.com/GrehBan/magic-marker/commit/4fff6c8

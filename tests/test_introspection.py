@@ -293,7 +293,7 @@ def test_parser_resource_errors_are_reported(
         patch.setattr("ast.parse", fail)
         with pytest.raises(AnnotationTooComplexError):
             # Parsed strings are cached, so each case needs its own.
-            found(f"never_parsed_{error.__name__}")
+            found(f"Annotated[int, never_parsed_{error.__name__}]")
 
 
 def test_long_attribute_chain() -> None:
@@ -712,7 +712,6 @@ def test_configured_class_is_found(annotation: object, target: type) -> None:
         "Annotated[int, Limited(*options)]",
         "Annotated[int, Limited(NAME)]",
         "Annotated[int, Limited('ti' + 'tle')]",
-        "Annotated[int, Limited(5)]",
         "Annotated[int, Labelled(label='title')]",
     ],
 )
@@ -796,6 +795,8 @@ def test_what_is_not_a_class_is_rejected(
         module.get_field_metadata(cls)
     with pytest.raises(TypeError, match="expected a class"):
         module.get_field_annotations(cls)
+    with pytest.raises(TypeError, match="expected a class"):
+        module.find_unresolved(cls)
 
 
 def test_field_annotations_are_those_that_are_searched() -> None:
@@ -1029,3 +1030,61 @@ def test_forward_reference_to_an_unloaded_module() -> None:
     reference = ForwardRef("Annotated[int, shadowed]", module="not.loaded")
 
     assert has_metadata(reference, shadowed, Model)
+
+
+def test_quotes_in_an_alias_use_the_names_of_its_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner may use the same name for another marker."""
+    module = make_modules(
+        monkeypatch,
+        "from typing import Annotated\ntag = object()\n"
+        "type Quoted = list['Annotated[int, tag]']\n"
+        "type Loop = list['Loop'] | Quoted\n"
+        "type Default[X = 'Annotated[int, tag]'] = list[X]\n"
+        "type Generic[X] = X | 'Annotated[int, tag]'\n"
+        "type Partial = Missing | 'Annotated[int, tag]'\n",
+        "from fake_first import *\ntag = object()\n"
+        "class Child:\n    a: Quoted\n    b: 'Quoted'\n    c: 'Loop'\n"
+        "    d: 'Default[()]'\n    e: 'Generic[int]'\n",
+    )
+    first_tag = vars(sys.modules["fake_first"])["tag"]
+
+    assert find_fields(module.Child, first_tag) == [*"abcde"]
+    assert find_fields(module.Child, module.tag) == []
+    assert find_fields(module.Child, first_tag, shallow=True) == ["e"]
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [None, 5, sys, test_quotes_in_an_alias_use_the_names_of_its_module],
+)
+def test_owner_that_is_no_class_is_rejected(owner: Any) -> None:
+    """The message says what is wrong instead of naming an attribute."""
+    with pytest.raises(TypeError, match="expected a class"):
+        has_metadata("Annotated[int, tag]", Marker("a"), owner)
+    with pytest.raises(TypeError, match="expected a class"):
+        is_classvar("ClassVar[int]", owner)
+
+
+def test_unpacked_annotation_is_read() -> None:
+    """``*args: *tuple[...]`` is no expression without its star."""
+    source = "*tuple[Annotated[int, Secret.a], ...]"
+
+    assert has_metadata(source, Secret.a, Model, strict=True)
+
+
+def test_aliases_of_two_modules_that_quote_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Visiting ends, although the names change with each step."""
+    module = make_modules(
+        monkeypatch,
+        "type One = list['Two']\n",
+        "from typing import Annotated\nfrom fake_first import One\n"
+        "tag = object()\ntype Two = list['One'] | Annotated[int, tag]\n",
+    )
+    vars(sys.modules["fake_first"])["Two"] = module.Two
+
+    assert has_metadata(module.One, module.tag, Model)
+    assert not has_metadata(module.One, Marker("absent"), Model)

@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import fields
 from typing import TYPE_CHECKING
 
+from magic_marker._names import check_class
 from magic_marker.introspection import (
     AnnotatedField,
-    check_class,
     read_fields,
     search_fields,
+    unread_fields,
 )
 
 if TYPE_CHECKING:
@@ -67,6 +68,29 @@ def find_fields(
     return search_fields(_fields(cls), target, shallow, strict)
 
 
+def find_unresolved(
+    cls: type[DataclassInstance], *, shallow: bool = False
+) -> dict[str, tuple[str, ...]]:
+    """Find what a search cannot read in the fields of a dataclass.
+
+    Args:
+        cls: Dataclass whose fields are read.
+        shallow: Stay out of containers, as in ``has_metadata``.
+
+    Returns:
+        The source of the unread parts by field name, without the fields that
+        were read completely.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a dataclass, or a string calls a marker
+            with arguments that it rejects.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    return unread_fields(_fields(cls), shallow)
+
+
 def get_field_metadata(
     cls: type[DataclassInstance],
     *,
@@ -97,10 +121,16 @@ def get_field_metadata(
 def _fields(cls: type[DataclassInstance]) -> list[AnnotatedField]:
     """List each field with its annotation and the class declaring it."""
     check_class(cls)
-    # Subclasses share the ``Field`` objects of their bases, so the first
-    # class in reverse MRO order that holds an object declared the field.
+    found = fields(cls)
+    dataclasses = [
+        base for base in cls.__mro__ if "__dataclass_fields__" in vars(base)
+    ]
+    if len(dataclasses) == 1 and dataclasses[0] is cls:
+        return [(field.name, field.type, cls) for field in found]
+    # Subclasses share the ``Field`` objects of their bases, so the last of
+    # these classes that holds an object declared the field.
     owners: dict[int, type] = {}
-    for base in reversed(cls.__mro__):
-        for field in vars(base).get("__dataclass_fields__", {}).values():
-            owners.setdefault(id(field), base)
-    return [(f.name, f.type, owners[id(f)]) for f in fields(cls)]
+    for base in dataclasses:
+        for field in vars(base)["__dataclass_fields__"].values():
+            owners[id(field)] = base
+    return [(field.name, field.type, owners[id(field)]) for field in found]

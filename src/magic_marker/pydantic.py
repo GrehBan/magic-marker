@@ -15,15 +15,17 @@ from typing import (
 
 from magic_marker._compat import class_annotations
 from magic_marker._expression import is_same_metadata
+from magic_marker._names import check_class
+from magic_marker._walk import Parts
 from magic_marker.introspection import (
     AnnotatedField,
-    check_class,
     get_metadata,
     has_unbound_names,
     read_fields,
     search_fields,
+    unread_fields,
 )
-from magic_marker.marker import marker_key
+from magic_marker.marker import Marker, MarkerMeta
 
 
 @runtime_checkable
@@ -64,7 +66,8 @@ def get_field_annotations(
     Raises:
         TypeError: ``cls`` is not a pydantic model.
     """
-    return {name: annotation for name, annotation, _ in _fields(cls)}
+    found = _fields(cls, rebuild=True)
+    return {name: annotation for name, annotation, _ in found}
 
 
 def find_fields(
@@ -100,6 +103,29 @@ def find_fields(
     return search_fields(_fields(cls), target, shallow, strict)
 
 
+def find_unresolved(
+    cls: type[PydanticModel], *, shallow: bool = False
+) -> dict[str, tuple[str, ...]]:
+    """Find what a search cannot read in the fields of a pydantic model.
+
+    Args:
+        cls: Model class whose fields are read.
+        shallow: Stay out of containers, as in ``has_metadata``.
+
+    Returns:
+        The source of the unread parts by field name, without the fields that
+        were read completely.
+
+    Raises:
+        AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a pydantic model, or a string calls a marker
+            with arguments that it rejects.
+        UnknownMarkerError: A string names a path that its marker class does
+            not declare.
+    """
+    return unread_fields(_fields(cls), shallow)
+
+
 def get_field_metadata(
     cls: type[PydanticModel],
     *,
@@ -129,29 +155,51 @@ def get_field_metadata(
     return read_fields(_fields(cls), shallow, strict)
 
 
-def _fields(cls: type[PydanticModel]) -> Iterator[AnnotatedField]:
-    """Yield each field with its annotation and the class declaring it."""
+def _fields(
+    cls: type[PydanticModel], *, rebuild: bool = False
+) -> Iterator[AnnotatedField]:
+    """Yield each field with its annotation and the class declaring it.
+
+    Pydantic keeps the metadata of a field apart. A search reads both parts,
+    and only with ``rebuild`` they are put together again.
+    """
     check_class(cls)
     fields: dict[str, PydanticField] | None = getattr(
         cls, "__pydantic_fields__", None
     )
     if fields is None:
         raise TypeError(f"{cls.__name__} is not a pydantic model")
+    inherited = fields.keys() - class_annotations(cls).keys()
+    declared = _find_declared(cls, inherited) if inherited else {}
+    for name, field in fields.items():
+        annotation: object = field.annotation
+        if field.metadata:
+            annotation = (
+                field.rebuild_annotation()
+                if rebuild
+                else Parts(annotation, field.metadata)
+            )
+        owner: type = cls
+        if name in declared:
+            raw, owner = declared[name]
+            annotation = _as_declared(name, raw, owner, field, annotation)
+        yield name, annotation, owner
+
+
+def _find_declared(
+    cls: type, names: set[str]
+) -> dict[str, tuple[object, type]]:
+    """Return the annotations of inherited fields and their classes."""
     declared: dict[str, tuple[object, type]] = {}
-    missing = set(fields)
-    for base in cls.__mro__[:-1]:
+    missing = set(names)
+    for base in cls.__mro__[1:-1]:
         if not missing:
             break
         annotations = class_annotations(base)
         for name in missing & annotations.keys():
             declared[name] = annotations[name], base
         missing -= annotations.keys()
-    for name, field in fields.items():
-        annotation = field.rebuild_annotation()
-        raw, owner = declared.get(name, (None, cls))
-        if owner is not cls:
-            annotation = _as_declared(name, raw, owner, field, annotation)
-        yield name, annotation, owner
+    return declared
 
 
 def _as_declared(
@@ -171,7 +219,7 @@ def _as_declared(
         if own.annotation is field.annotation:
             return annotation
         # ``owner`` is a model, so it knows what it could not resolve.
-        unresolved = any(True for _ in _forward_texts(own.annotation))
+        unresolved = bool(_forward_texts(own.annotation))
         return own.rebuild_annotation() if unresolved else annotation
     if not any(has_unbound_names(s, owner) for s in _forward_texts(raw)):
         return annotation
@@ -181,19 +229,30 @@ def _as_declared(
     kept = [
         item
         for item in field.metadata
-        if marker_key(item) is None
+        if not isinstance(item, (Marker, MarkerMeta))
         and not any(is_same_metadata(item, known) for known in read)
     ]
     return Annotated[raw, *kept] if kept else raw
 
 
-def _forward_texts(annotation: object) -> Iterator[str]:
-    """Yield the strings that stand for types in an annotation."""
-    if isinstance(annotation, str):
-        yield annotation
-    elif isinstance(annotation, ForwardRef):
-        yield annotation.__forward_arg__
-    elif (origin := get_origin(annotation)) is not Literal:
-        args = get_args(annotation)
-        for arg in args[:1] if origin is Annotated else args:
-            yield from _forward_texts(arg)
+def _forward_texts(annotation: object) -> list[str]:
+    """List the strings that stand for types in an annotation."""
+    texts: list[str] = []
+    stack = [annotation]
+    # Equal parts are one object, which nesting would multiply.
+    seen: set[int] = set()
+    while stack:
+        part = stack.pop()
+        if isinstance(part, str):
+            texts.append(part)
+        elif isinstance(part, ForwardRef):
+            texts.append(part.__forward_arg__)
+        elif isinstance(part, list):
+            # The parameters of a ``Callable``.
+            stack += part
+        elif (origin := get_origin(part)) not in (None, Literal):
+            if id(part) not in seen:
+                seen.add(id(part))
+                arguments = get_args(part)
+                stack += arguments[:1] if origin is Annotated else arguments
+    return texts

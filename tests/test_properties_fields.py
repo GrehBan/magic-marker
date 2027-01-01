@@ -17,6 +17,7 @@ from magic_marker import (
     UnresolvedAnnotationError,
     find_fields,
     find_in_mapping,
+    find_unresolved,
     get_field_annotations,
     get_field_metadata,
     has_metadata,
@@ -198,11 +199,15 @@ def test_mapping_is_searched_item_by_item(
     ]
 
 
-@given(class_trees(), TARGETS, st.booleans())
+@given(class_trees(several=False), TARGETS, st.booleans())
 def test_dataclass_is_read_as_a_class(
     tree: Tree, target: Any, shallow: bool
 ) -> None:
-    """Every attribute of these classes is a field."""
+    """Every attribute of these classes is a field.
+
+    With several bases a dataclass may take a field from another base than the
+    MRO says, see ``test_field_of_a_diamond_is_the_one_in_effect``.
+    """
     for cls in tree.classes:
         dataclass(cls)
         assert dc.find_fields(cls, target, shallow=shallow) == find_fields(
@@ -248,3 +253,6 @@ def test_strict_error_names_the_field(tree: Tree, data: st.DataObject) -> None:
         assert caught.value.field == f"{fields[first][1].__name__}.{first}"
         assert caught.value.parts == ("Undefined",)
     assert find_fields(cls, Field.absent) == []
+    unread = find_unresolved(cls)
+    assert list(unread) == [name for name in fields if name in broken]
+    assert set(unread.values()) == {("Undefined",)}

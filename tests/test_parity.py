@@ -2,12 +2,15 @@
 
 import typing
 from collections.abc import Callable
+from dataclasses import InitVar
 from typing import (
     Annotated,
     Any,
     ClassVar,
     Generic,
+    ParamSpec,
     TypeVar,
+    TypeVarTuple,
     Union,
 )
 
@@ -17,6 +20,7 @@ from magic_marker import (
     AnnotationTooComplexError,
     Marker,
     UnknownMarkerError,
+    UnresolvedAnnotationError,
     get_metadata,
     has_metadata,
     is_classvar,
@@ -360,23 +364,45 @@ def test_long_chain_of_calls_is_read_or_reported() -> None:
 
 T = TypeVar("T")
 U = TypeVar("U")
+S = TypeVar("S")
+Ts = TypeVarTuple("Ts")
+P = ParamSpec("P")
 n = Field.n
 k = Field.k
+D = TypeVar("D", default=Annotated[int, k])
 
 type Plain = Annotated[int, inst]
+type Both[X] = Annotated[X, 1] | Annotated[X, 2]
 type Tag[X] = Annotated[X, inst]
+type Inner[X] = Annotated[list[X], inst]
 type Drop[X] = int
 type Nested[X] = Tag[X] | None
 type Recursive[X] = X | list[Recursive[X]]
 type Growing[X] = list[Growing[Annotated[X, inst]]]
 type Function[**P] = Callable[P, Annotated[int, inst]]
 type Row[*Ts] = tuple[*Ts]
+type Rest[X, *Ts] = tuple[X, *Ts]
+type Preset[X, Y = Annotated[int, k]] = dict[X, Y]
+type First[X, Y] = X
+type Second[X, Y] = Y
+type Either[X, Y = Annotated[int, k]] = X | Y
+type Copied[X, Y = X] = Annotated[Y, inst]
+type QuotedDefault[X = "Annotated[int, k]"] = X
 
 # Aliases without the ``type`` statement.
 Old = Annotated[T, inst]
 OldUnion = Union[T, Annotated[int, inst]]  # noqa: UP007
 OldList = list[Annotated[T, inst]]
+OldInner = Annotated[list[T], inst]
 OldPair = dict[Annotated[str, k], T]
+OldTwice = tuple[T, T]
+OldRow = tuple[*Ts]
+OldNames = Union[*Ts]
+OldMiddle = tuple[T, *Ts, S]
+OldCall = Callable[P, T]
+OldParameters = Callable[P, int]
+OldPreset = dict[T, D]
+Setup = InitVar[Annotated[int, n]]
 OldOrder = tuple[Annotated[U, k], T, U]
 OldText = tuple[T, "Annotated[int, n]"]
 OldPlain = tuple[T, Plain]
@@ -402,9 +428,22 @@ FORMS = [
     "Annotated[int, n] | None",
     "typing.Optional[Annotated[int, n]]",
     "Union[Annotated[int, n], Annotated[str, k]]",
+    "Annotated[int, n] | Annotated[int, n]",
+    "Annotated[int, n] | None | Annotated[str, k] | Annotated[int, n]",
+    "Annotated[int, n] | (None | Annotated[int, n])",
+    "Annotated[int, n] | Annotated[str, n]",
+    "Union[Annotated[int, n], Annotated[int, n]]",
+    "Union[Annotated[int, n], None | Annotated[int, n]]",
+    "Annotated[int, n, n] | Annotated[int, n]",
+    "Plain | Plain",
     "ClassVar[Annotated[int, n]]",
     "typing.Final[Annotated[int, n]]",
     "typing.Required[Annotated[int, n]]",
+    "InitVar[Annotated[int, n]]",
+    "InitVar['Annotated[int, n]']",
+    "InitVar[int]",
+    "tuple[InitVar[Plain], InitVar[Annotated[int, n]]]",
+    "Setup",
     "typing.Literal['n', 'Annotated[int, n]']",
     "list[Annotated[int, n]]",
     "list['Annotated[int, n]']",
@@ -434,11 +473,45 @@ FORMS = [
     "Growing[Annotated[int, n]]",
     "Function[[Annotated[int, n]]]",
     "Row[Annotated[int, n], Annotated[str, k]]",
+    "Row[int, Annotated[str, k]]",
+    "Row[Annotated[str, k], int]",
+    "Rest[int, Annotated[int, n], Annotated[str, k]]",
+    "Rest[int]",
+    "Preset[int]",
+    "Preset[int, int]",
+    "First[int, Annotated[int, n]]",
+    "First[Annotated[int, n], int]",
+    "Second[int, Annotated[int, n]]",
+    "Second[Annotated[int, n], int]",
+    "Either[int]",
+    "Either[int, int]",
+    "Either[int, Annotated[int, n]]",
+    "Copied[Annotated[int, n]]",
+    "Copied[int, Annotated[int, n]]",
+    "QuotedDefault[*tuple[()]]",
+    "OldRow[Annotated[int, n], Annotated[str, k]]",
+    "OldRow[()]",
+    "OldRow[*tuple[Annotated[int, n], ...]]",
+    "OldMiddle[int, Annotated[int, n], Annotated[str, k], int]",
+    "OldMiddle[int, Annotated[int, n]]",
+    "OldCall[[Annotated[int, n], int], Annotated[str, k]]",
+    "OldCall[..., Annotated[str, k]]",
+    "OldParameters[Annotated[int, n], Annotated[str, k]]",
+    "OldPreset[int]",
+    "OldPreset[Annotated[int, n], str]",
+    "OldNames[Annotated[int, n], Annotated[str, k]]",
     "Old",
     "Old[Annotated[int, n]]",
     "OldUnion[Annotated[int, n]]",
     "OldList[Annotated[int, n]]",
+    "OldInner[Annotated[int, n]]",
+    "Inner[Annotated[int, n]]",
     "OldPair[Annotated[int, n]]",
+    "OldTwice[Annotated[int, n]]",
+    "OldTwice[OldTwice[Annotated[int, n]]]",
+    "OldTwice[OldTwice[int]]",
+    "OldTwice[tuple[OldTwice[int], Annotated[int, n]]]",
+    "OldTwice[OldTwice[Plain]]",
     "OldOrder[int, Annotated[int, n]]",
     "tuple[OldText[int], OldText[str]]",
     "tuple[OldText[int], 'Annotated[int, n]']",
@@ -480,6 +553,150 @@ def test_metadata_repeats_as_often_as_it_is_written() -> None:
     # A shallow walk follows the argument of a generic one instead.
     assert get_metadata("Tag[Tag[int]]", Model) == (inst,)
     assert get_metadata("Tag[Tag[int]]", Model, shallow=True) == (inst, inst)
+
+
+@pytest.mark.parametrize("form", ["ClassVar[{}]", "InitVar[{}]"])
+def test_shallow_looks_through_qualifiers(form: str) -> None:
+    """They say something about the attribute and contain nothing."""
+    source = form.format("Annotated[int, n]")
+
+    for annotation in (source, eval(source)):
+        assert has_metadata(annotation, n, Model, shallow=True)
+
+
+def test_shared_arguments_take_no_exponential_time() -> None:
+    """``OldTwice`` nested n times has 2**n ways to its argument."""
+    depth = 60
+    source = "OldTwice[" * depth + "{}" + "]" * depth
+    live: Any = int
+    for _ in range(depth):
+        live = OldTwice[live]
+
+    for shallow in (False, True):
+        for annotation in (live, source.format("int"), source.format("Plain")):
+            assert not has_metadata(annotation, k, Model, shallow=shallow)
+            assert k not in get_metadata(annotation, Model, shallow=shallow)
+    assert has_metadata(source.format("Annotated[int, n]"), n, Model)
+    unread = source.format("Annotated[Missing, Missing()]")
+    assert get_metadata(unread, Model) == ()
+
+
+def test_shared_parameters_take_no_exponential_time() -> None:
+    """A shallow walk puts the argument in place of each parameter."""
+    depth = 60
+    source = "Both[" * depth + "int" + "]" * depth
+    live: Any = int
+    for _ in range(depth):
+        live = Both[live]
+
+    for annotation in (live, source):
+        assert not has_metadata(annotation, k, Model, shallow=True)
+
+
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    [
+        ("First[int, Annotated[int, n]]", ()),
+        ("First[Annotated[int, n], int]", (n,)),
+        ("Second[int, Annotated[int, n]]", (n,)),
+        ("Second[Annotated[int, n], int]", ()),
+        ("Either[int]", (k,)),
+        ("Either[int, int]", ()),
+        ("Either[Annotated[int, n]]", (n, k)),
+        ("Copied[Annotated[int, n]]", (n, inst)),
+        ("Copied[int, Annotated[int, n]]", (n, inst)),
+    ],
+)
+def test_shallow_puts_each_argument_in_its_place(
+    form: str, expected: tuple[object, ...]
+) -> None:
+    """Parameters take arguments by position, and then their defaults."""
+    for annotation in (form, eval(form)):
+        assert get_metadata(annotation, Model, shallow=True) == expected
+
+
+def test_default_of_a_parameter_is_found() -> None:
+    """It is a part of the type only if no argument replaces it."""
+    for annotation in ("Preset[int]", eval("Preset[int]")):
+        assert has_metadata(annotation, k, Model)
+    for annotation in ("Preset[int, int]", eval("Preset[int, int]")):
+        assert not has_metadata(annotation, k, Model)
+
+
+@pytest.mark.parametrize("known", [{"Missing": object}, {}])
+def test_chain_of_aliases_takes_no_exponential_time(
+    known: dict[str, object],
+) -> None:
+    """Each alias uses the one before it twice, and may be read in part."""
+    names = globals() | known
+    exec("type Chain0[X] = X | None", names)
+    for i in range(1, 61):
+        before = f"Chain{i - 1}[X]"
+        # Python would merge two equal members.
+        twice = f"{before} | Annotated[{before}, Missing()]"
+        exec(f"type Chain{i}[X] = {twice}", names)
+    live = names["Chain60"][int]
+    owner = type("Owner", (), {"Chain": names["Chain60"]})
+
+    for annotation in (live, "Chain[int]"):
+        for shallow in (False, True):
+            assert not has_metadata(annotation, k, owner, shallow=shallow)
+
+
+class Dynamic(Marker):
+    """A constructor whose attributes no one can foresee."""
+
+    def __init__(self, marker_name: str | None = None) -> None:
+        """Set an attribute by its name."""
+        super().__init__(marker_name)
+        setattr(self, "level", 5)  # noqa: B010
+
+
+dynamic = Dynamic.a
+
+
+def test_attribute_of_one_marker_is_no_child() -> None:
+    """A live marker is asked itself, and not only its class."""
+    assert dynamic.level == 5
+    assert get_metadata("Annotated[int, dynamic.level]", Model) == (5,)
+    source = "Annotated[int, dynamic.other]"
+    assert get_metadata(source, Model) == (dynamic.other,)
+
+
+class Helping(type(Marker)):  # type: ignore[misc]
+    """A metaclass with an attribute of its own."""
+
+    helper = 5
+
+
+class Helped(Marker, metaclass=Helping):
+    """Its attribute ``helper`` is that of the metaclass."""
+
+
+class Based(Marker, Box):  # type: ignore[type-arg]
+    """A marker class whose other base may get attributes later."""
+
+
+def test_names_of_a_metaclass_are_no_children() -> None:
+    """Live code finds them on the class, and not on its markers."""
+    assert Helped.helper == 5
+    assert get_metadata("Annotated[int, Helped.helper]", Model) == ()
+    with pytest.raises(UnresolvedAnnotationError):
+        get_metadata("Annotated[int, Helped.helper]", Model, strict=True)
+    source = "Annotated[int, Helped.a.helper]"
+    assert get_metadata(source, Model) == (Helped.a.helper,)
+
+
+def test_name_that_a_base_gets_later_is_no_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The classes of other libraries are not sealed."""
+    source = "Annotated[int, Based.a.later]"
+    assert get_metadata(source, Model) == (Based("a.later"),)
+
+    monkeypatch.setattr(Box, "later", 7, raising=False)
+    assert Based.a.later == 7
+    assert get_metadata(source, Model) == (7,)
 
 
 def test_list_that_contains_itself() -> None:

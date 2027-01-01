@@ -91,7 +91,7 @@ is a marker, any other object used as `Annotated` metadata, or a PEP 695 alias.
 | a pydantic model | `magic_marker.pydantic.find_fields(cls, target)` | names |
 
 `owner` is the class whose names a string annotation may use. `find_fields`
-works it out from the class. The three functions for a class have the same
+works it out from the class. The functions for a class have the same
 names and arguments in the package and in both submodules, and raise
 `TypeError` for anything that is not such a class.
 
@@ -102,6 +102,7 @@ The rest of the package:
 | `get_metadata(annotation, owner)` | The metadata of one annotation |
 | `get_field_metadata(cls)` | The metadata of every attribute |
 | `get_field_annotations(cls)` | The annotations that `find_fields` searches |
+| `find_unresolved(cls)` | What a search cannot read, by attribute |
 | `Marker`, or `M` for short | Base class for markers |
 | `marker.exists(annotation, owner)` | Short form of `has_metadata` |
 | `is_classvar(annotation, owner)` | Check whether it is a `ClassVar` |
@@ -253,8 +254,10 @@ assert repr(marker) == "Field('a', size=3)"
 ```
 
 A constructor of your own may assign attributes as usual, and
-`__init_subclass__` may set those of the class. The values of the fields should
-be immutable as well: a list in a field can still be changed.
+`__init_subclass__` may set those of the class. A constructor may also put the
+marker into a set or a dictionary, but only once the last field is set, because
+the fields are a part of its hash. The values of the fields should be immutable
+as well: a list in a field can still be changed.
 
 All of this means the same in a string annotation, see
 [How strings are resolved](#how-strings-are-resolved).
@@ -319,6 +322,9 @@ A class equals its marker without a name and fields: `Secret == Secret()`.
 
 Annotation search compares only the class and name: it asks which marker is
 there, and not how it is configured.
+
+The value of a `functools.cached_property` is not a field. It does not take
+part in `==` and `repr`, and a configured copy computes its own.
 
 ## One annotation
 
@@ -480,6 +486,8 @@ The names follow `dataclasses.fields`, so `ClassVar` and `InitVar` attributes
 are not included. An inherited field is read with the names of the class that
 declares it. A dataclass keeps quoted annotations as text, so they are not
 executed.
+If two bases have the same field, the one that the dataclass uses is read, even
+where that is not the first in the MRO.
 
 ### Pydantic models
 
@@ -521,7 +529,7 @@ names to annotations, as the class that declares each field means them.
 
 By default a search looks at any depth, so a marker on the items of a list
 counts for the whole attribute. With `shallow=True` it looks only through
-`Annotated`, unions, type qualifiers such as `ClassVar` and `Final`, type
+`Annotated`, unions, type qualifiers such as `ClassVar` and `InitVar`, type
 aliases, forward references and strings. It stays out of `list`, `dict`,
 `Callable` and other containers.
 
@@ -591,9 +599,54 @@ makes a difference:
   Without a match, `Tree` is an error, because it could be an alias that
   carries the marker. A call of a class such as `Gt(0)` is not an error: it
   makes no marker.
+- A bare name that `typing` has too, such as `Required`, is read as the form of
+  `typing` if it is unknown, and is still an error when nothing was found. It
+  could be an alias of yours: `type Required[T] = Annotated[T, Secret]`. Import
+  the form at runtime, or write `typing.Required`, which is never an error.
 - `get_metadata` and `get_field_metadata` raise for everything that they would
   leave out, `Gt(0)` included.
 - With `shallow=True`, what is inside containers is not read and not reported.
+
+### All unresolved names at once
+
+A strict search stops at the first field that it is not sure about, even if
+that field has nothing to do with markers. `find_unresolved` lists what could
+not be read in the whole class, so you can allow the names that you know:
+
+```python
+from typing import TYPE_CHECKING, Annotated
+
+from magic_marker import Marker, find_fields, find_unresolved
+
+if TYPE_CHECKING:
+    from decimal import Decimal
+
+
+class Secret(Marker):
+    pass
+
+
+class Account:
+    balance: "Decimal"
+    password: "Annotated[str, Secret]"
+    token: "Annotated[str, Secert]"
+
+
+unresolved = find_unresolved(Account)
+assert unresolved == {"balance": ("Decimal",), "token": ("Secert",)}
+
+allowed = {"Decimal"}
+problems = {
+    name: parts
+    for name, parts in unresolved.items()
+    if not allowed.issuperset(parts)
+}
+assert problems == {"token": ("Secert",)}
+assert find_fields(Account, Secret) == ["password"]
+```
+
+An empty result means that a strict search of this class never raises this
+error. The function takes `shallow`, and both submodules have it.
 
 ## Reading metadata
 
@@ -905,17 +958,19 @@ assert [
 
 ### Layers
 
-Each module imports only what is below it. `import-linter` checks this, with
-one exception: `Marker.exists` imports the search when it is called.
+Each module imports only what is below it, and `import-linter` checks this.
+`Marker.exists` needs the search, which is above it, so `introspection` puts it
+there.
 
 | Layer | Lines | Responsibility |
 | --- | ---: | --- |
-| `dataclasses`, `pydantic` | 106, 199 | List the fields of one kind of class as `(name, annotation, owner)` |
-| `introspection` | 506 | The public functions, the fields of any class, `is_classvar` |
-| `_walk` | 415 | The only traversal of an annotation, live or written |
-| `_expression` | 484 | The only reader of a metadata expression in a string, the only comparison |
-| `marker` | 513 | Markers: identity, paths, fields, calls, immutability |
-| `_names` | 185 | Parse strings, look names up without running descriptors |
+| `dataclasses`, `pydantic` | 136, 258 | List the fields of one kind of class as `(name, annotation, owner)` |
+| `introspection` | 624 | The public functions, the fields of any class, `is_classvar` |
+| `_shortcut` | 510 | Reads common annotations without a walk |
+| `_walk` | 642 | Reads any annotation, live or written |
+| `_expression` | 612 | The only reader of a metadata expression in a string, the only comparison |
+| `marker` | 741 | Markers: identity, paths, fields, calls, immutability |
+| `_names` | 236 | Parse strings, look names up without running descriptors |
 | `_compat` | 47 | The difference between Python 3.13 and later versions |
 
 `mypy_plugin` stands apart. Only mypy imports it, and the package does not
@@ -927,6 +982,8 @@ depend on mypy.
 find_fields(cls, target)
   └─ class_fields            one (name, annotation, owner) per attribute
        └─ Namespace(owner)   names that this owner can see, read when needed
+            ├─ read_live     common annotations, the walk does the others
+            ├─ read_text
             └─ walk          ┌ live object ─┐
                              │              ├─ _form ─> metadata and aliases
                              └ syntax tree ─┘
@@ -937,17 +994,22 @@ find_fields(cls, target)
    attribute replaces the earlier one and keeps its position. The class that
    declared it becomes the `owner`. The bases of a `TypedDict` are not in its
    MRO, so they are found separately.
-2. **Walk.** An explicit stack is used instead of recursion, so the depth of a
+2. **Shortcut.** Most annotations are simple: `list[int]`, `str | None`,
+   `Annotated[int, Field.key]`. They are read in one loop, without what a walk
+   has to remember. For anything else, and for a string with a mistake, the
+   shortcut returns `None`, and the walk starts from the beginning. So the walk
+   alone says what an annotation means, and tests compare the two.
+3. **Walk.** An explicit stack is used instead of recursion, so the depth of a
    live annotation does not matter. Live objects and syntax trees end up in the
    same function, `_form`, which decides what is entered. This is why `shallow`
    and `Literal` behave alike in both.
-3. **Metadata.** Live metadata is yielded as it is. In a string, an expression
+4. **Metadata.** Live metadata is yielded as it is. In a string, an expression
    is read step by step: a name, then its attributes and calls. A marker that
    the string would create becomes a stand-in with a class, a name and a way to
    make it.
-4. **Answer.** A search compares stand-ins by class and name and creates
+5. **Answer.** A search compares stand-ins by class and name and creates
    nothing. Only `get_metadata` and `get_field_metadata` make the markers.
-5. **What is left.** The walk also yields what it could not read, with its
+6. **What is left.** The walk also yields what it could not read, with its
    source. Nothing looks at it, unless the search is strict and the answer
    depends on it.
 
@@ -959,17 +1021,28 @@ find_fields(cls, target)
 | `Field`, a subclass of `Marker` | class `Field`, no name |
 | `Field(size=1)`, without a name | the same as `Field`, but configured |
 
-The class and the name are all there is to it, and the search, `==` and `hash`
-all follow this. `==` also compares the fields, the search does not.
+The class and the name are all there is to it for a search. `==` and `hash`
+also look at the fields.
 
 ### Recursion
 
 A `type` alias, an equal string and a list are visited once. Python puts no type
 arguments into a string or a `type` alias, so they mean the same wherever the
 generic alias around them is used. Only a reference with names of its own, such
-as that of a `TypedDict` from another module, is read separately. All this ends recursive aliases such as `type Tree = list[Tree]`. Other objects are
-visited as often as they occur: Python shares equal annotations, so skipping a
-repeated object would lose metadata that is written twice.
+as that of a `TypedDict` from another module, is read separately. All this ends
+recursive aliases such as `type Tree = list[Tree]`.
+
+A `type` alias from another module keeps its meaning: quoted names inside it
+are looked up in that module, not in the class that uses the alias.
+
+Type parameters take their arguments by position, `*Ts` and `**P` take the
+rest, and a parameter without an argument stands for its default.
+
+Other parts may be shared: `Pair = tuple[T, T]` nested 20 times reaches its
+argument in a million ways. A search visits a shared part once, as a second
+visit cannot change the answer. An extraction has to repeat the metadata that
+is written twice, so it skips a part only after a visit that found none. If
+there is metadata inside, the result itself is that long.
 
 ## Design decisions
 
@@ -986,9 +1059,11 @@ repeated object would lose metadata that is written twice.
 | Declared paths are optional | Free paths are handy in a prototype, declared ones catch misspellings | Without `paths` a misspelling is a new marker |
 | A call returns a copy | A marker is shared by many annotations | A new object for each call |
 | Markers and their classes are immutable | They are keys, and a changed key cannot be found | Making a marker takes about 0.2 µs longer |
+| A marker class cannot be a dataclass | The constructor that `@dataclass` writes would take the name away | `TypeError` from the decorator |
 | A field without a value is an error | It used to become a child marker silently | The names of fields are not paths |
 | `shallow` is off by default | A marker at any depth is found unless you ask otherwise | `list[Annotated[...]]` counts for the whole field |
 | pydantic is not imported | No dependencies, no import time | The adapter reads `__pydantic_fields__` through a protocol |
+| Common annotations have a shortcut past the walk | They are most of all annotations, and the walk takes 2 to 5 times as long | Two ways to read them, which the tests compare |
 | Results are not cached | A module may be changed or a model rebuilt, and an old answer would be wrong | Every call does the work again |
 
 ## Optimizations
@@ -996,19 +1071,42 @@ repeated object would lose metadata that is written twice.
 What makes the common cases fast:
 
 - **Classes leave first.** Most annotations are plain classes and carry
-  nothing, so they are answered before any walk starts.
+  nothing, so they are answered at once.
+- **Common annotations take a shortcut.** See
+  [the way of an annotation](#the-way-of-an-annotation).
+- **Most strings are not parsed.** If every name in `dict[str, list[User]]` is a
+  class, there is no metadata in it, and `Annotated[str, Field.key]` can be
+  taken apart at its commas. The parser would take 4 to 9 times as long.
+- **Texts are kept.** The last 512 syntax trees are cached, and so are the texts
+  that were taken apart. They depend on the text alone, so they can never be out
+  of date.
 - **Names are read on demand.** The module of the owner and its bases are
   looked at only when a string needs them. All fields of one owner share this.
-- **Parsed strings are kept.** The last 512 syntax trees are cached. They
-  depend on the text alone, so they can never be out of date.
 - **No markers during a search.** Names are compared instead. This is also what
   keeps a search free of side effects.
-- **Long paths are joined once.** `Field.a.b.c` in a string is read as one list
-  of names.
-- **Cheap identity.** The hash of a marker uses the `id` of its class and its
-  name, and a copy is made without the constructor or the `copy` module.
-- **Less to read for pydantic.** Base classes are read only until every field
-  has its owner.
+- **Shared parts are visited once.** The time depends on the length of an
+  annotation, and not on the number of ways through it.
+- **A marker class knows its names.** When it is created, it notes which names
+  are taken and which fields are plain values. One comparison then tells that
+  each name in `Field.a.b.c` is a child, or that a call may set its fields
+  without looking for properties.
+- **Classes are asked through their markers.** Python reads an attribute of a
+  class ten times as slowly if its metaclass has `__getattr__`.
+- **Classes hash in C.** Python looks up classes all the time, in its own caches
+  too, so marker classes keep the hash of `type`.
+- **Cheap copies.** A call copies a marker without its constructor or the `copy`
+  module.
+- **Different markers have different hashes.** `typing` keeps annotations in a
+  cache. If the hash left out the fields, each `Annotated[...]` would compare
+  its marker with every other `Column(name=...)` in there. Two things are left
+  out, because equal markers need equal hashes. One is a value that cannot be
+  hashed or may equal such a one, as `frozenset({1}) == {1}`. The other is the
+  fields of a marker without a name, if its class has a constructor that needs no
+  arguments: the class may be equal to the marker, and only running the
+  constructor would tell.
+- **Less to do for pydantic.** Base classes are read only until every field has
+  its owner. Pydantic keeps the metadata of a field apart from its type, and
+  the search looks at both without putting `Annotated[...]` together again.
 
 Tried and rejected, because speed is not worth a wrong answer:
 
@@ -1018,6 +1116,9 @@ Tried and rejected, because speed is not worth a wrong answer:
   A test now guards against this.
 - **`attrgetter` for dataclass fields.** It was slower: 1.16 µs instead of
   0.81.
+- **Calling `compile` instead of `ast.parse`.** It saved 3%.
+- **Compiling the search with mypyc.** It was about twice as fast, but would need
+  a wheel for each platform and version of Python. The shortcuts gave more.
 
 ## Type checkers
 
@@ -1076,6 +1177,7 @@ test_passwords_are_secret()
 | `test_introspection.py` | Searches, names, aliases, recursion, parser limits |
 | `test_extraction.py` | `get_metadata`, `get_field_metadata`, `shallow` |
 | `test_parity.py` | The same expression live and in a string |
+| `test_properties_shortcut.py` | The shortcuts against the walk, and which annotations need none |
 | `test_properties_strings.py` | Generated annotations: live against string, the functions against each other, any text |
 | `test_properties_markers.py` | Generated markers: equality, copies, calls, paths, immutability |
 | `test_properties_fields.py` | Generated classes: inheritance, and the three kinds of class against each other |
@@ -1106,68 +1208,88 @@ own.
 ## Performance report
 
 Measured on January 1, 2027 with Python 3.15.2 on an AMD Ryzen 5 7535HS: the
-best time of three runs, in microseconds. "Before" is the same set of features
-before the optimization pass, so the last column shows what that pass gave.
+best time of several runs, in microseconds, against release 0.2.0.
 
-| Operation | Before | Now | Speedup |
+| Operation | 0.2.0 | Now | Speedup |
 | --- | ---: | ---: | ---: |
-| **A class** (12 attributes, 8 for a dataclass and a model) | | | |
-| `find_fields`, live annotations | 46.9 | 22.1 | 2.1× |
-| `find_fields`, strings | 153.3 | 86.4 | 1.8× |
-| `find_fields`, strings, `shallow=True` | 112.7 | 71.5 | 1.6× |
-| `get_field_metadata`, live annotations | 41.8 | 24.0 | 1.7× |
-| `get_field_metadata`, strings | 163.3 | 92.4 | 1.8× |
-| `dataclasses.find_fields` | 47.6 | 31.0 | 1.5× |
-| `pydantic.find_fields` | 32.4 | 16.6 | 2.0× |
+| **A class with 8 attributes** | | | |
+| `find_fields`, live annotations | 11.9 | 4.7 | 2.6× |
+| `find_fields`, strings | 43.0 | 8.8 | 4.9× |
+| `find_fields`, strings, first search | 82.3 | 21.6 | 3.8× |
+| `find_fields`, strings, `strict=True` | 44.7 | 13.1 | 3.4× |
+| `get_field_metadata`, live annotations | 14.2 | 4.4 | 3.2× |
+| `get_field_metadata`, strings | 50.1 | 9.7 | 5.2× |
+| `dataclasses.find_fields` | 13.2 | 5.1 | 2.6× |
+| `pydantic.find_fields` | 14.6 | 5.6 | 2.6× |
 | **One annotation** | | | |
-| `has_metadata(int, ...)` | 0.95 | 0.16 | 5.9× |
-| `has_metadata`, live `Annotated` | 4.11 | 1.80 | 2.3× |
-| `has_metadata`, `"Annotated[int, F.a]"` | 10.4 | 6.8 | 1.5× |
-| `has_metadata`, nested string | 31.1 | 13.0 | 2.4× |
-| `get_metadata`, call in a string | 16.2 | 10.9 | 1.5× |
-| `is_classvar("ClassVar[int]", ...)` | 1.87 | 1.15 | 1.6× |
+| `has_metadata(int, ...)` | 0.15 | 0.06 | 2.4× |
+| `has_metadata(list[int], ...)` | 1.26 | 0.26 | 4.8× |
+| `has_metadata`, live `Annotated` | 0.98 | 0.25 | 3.9× |
+| `has_metadata`, nested live type | 8.1 | 2.5 | 3.2× |
+| `has_metadata`, `"Annotated[int, F.a]"` | 6.8 | 1.8 | 3.8× |
+| `has_metadata`, `"Annotated[int, a]"`, first time | 8.9 | 2.1 | 4.3× |
+| `has_metadata`, nested string | 35.3 | 10.6 | 3.3× |
+| `get_metadata`, live `Annotated` | 1.57 | 0.21 | 7.5× |
+| `get_metadata`, call in a string | 16.6 | 6.1 | 2.7× |
+| `is_classvar(ClassVar[int], ...)` | 0.25 | 0.11 | 2.2× |
 | **Markers** | | | |
-| `Field.a` | 0.59 | 0.38 | 1.6× |
-| `Field.a.b.c` | 1.42 | 0.85 | 1.7× |
-| `marker(size=1)` | 5.47 | 1.34 | 4.1× |
-| `marker == other` | 1.78 | 0.89 | 2.0× |
-| `hash(marker)` | 0.81 | 0.18 | 4.5× |
+| `Field.a` | 0.53 | 0.46 | 1.2× |
+| `Field.a.b.c` | 1.35 | 1.02 | 1.3× |
+| `marker(size=1)` | 1.59 | 0.62 | 2.6× |
+| `marker == other` | 0.32 | 0.14 | 2.4× |
+| `marker.exists(...)` | 1.47 | 0.39 | 3.7× |
 
-Some operations became slightly slower. They do more than before: `is_classvar`
-looks through `Annotated`, and the adapters check their argument or read an
-inherited field as its own class means it.
+Some operations do more than before and take longer. A hash covers the fields,
+and a new marker class notes what it knows about its names:
 
-| Operation | Before | Now |
+| Operation | 0.2.0 | Now |
 | --- | ---: | ---: |
-| `is_classvar`, live `Annotated` | 0.14 | 0.24 |
-| `is_classvar`, live `ClassVar[int]` | 0.30 | 0.39 |
-| `is_classvar`, `ForwardRef` | 1.10 | 1.19 |
-| `dataclasses.get_field_annotations` | 0.82 | 0.84 |
-| `pydantic.get_field_annotations` | 7.74 | 8.01 |
+| `hash(marker)`, one field | 0.13 | 0.41 |
+| `class X(Marker)` | 5.1 | 8.2 |
+| `Field("a")` | 0.35 | 0.39 |
+| `pickle.dumps(marker)` | 1.14 | 1.23 |
 
-These numbers are from before the strict mode and immutable markers. What the
-two cost was measured in the same way on other sample classes, so compare the
-two columns and not the tables:
+The hash pays off in the caches of `typing`. With 130 different
+`Column(name=...)` in a program, `Annotated[str, Column(name="id")]` went from
+150 µs to 4. This is most of the difference for pydantic below, where 300 classes
+with 8 attributes are searched once each, as a program does when it starts. In
+milliseconds:
 
-| Operation | Without them | Now |
+| Classes | To create them | Search, 0.2.0 | Search, now |
+| --- | ---: | ---: | ---: |
+| Plain, live annotations | 4 | 4.1 | 1.6 |
+| Plain, strings | 1 | 21.6 | 8.0 |
+| Dataclasses | 66 | 4.8 | 2.0 |
+| Pydantic models | 97 | 52 | 2.5 |
+
+Nested aliases no longer take exponential time. `Pair[Pair[...]]` in a string
+with `Pair = tuple[T, T]`, 20 levels deep, went from 4.6 s to 0.2 ms, and a chain
+of 18 `type` statements with `shallow=True` from 3 s to 0.2 ms.
+
+How much is left? The same work, written by hand for one class, without any
+check or other case:
+
+| Operation | By hand | Library |
 | --- | ---: | ---: |
-| `find_fields`, live annotations | 14.7 | 13.7 |
-| `find_fields`, strings | 56.8 | 62.0 |
-| `find_fields`, strings, `strict=True` | | 62.8 |
-| `get_field_metadata`, strings | 58.8 | 67.0 |
-| `has_metadata`, live `Annotated` | 1.13 | 1.01 |
-| `get_metadata`, call in a string | 13.7 | 16.9 |
-| `Field.a` | 0.38 | 0.53 |
-| `Field.a.b.c` | 0.84 | 1.31 |
-| `marker(size=1)` | 1.27 | 1.64 |
+| `has_metadata(list[int], ...)` | 0.28 | 0.27 |
+| `find_fields`, live annotations | 2.3 | 4.7 |
+| `find_fields`, strings | 4.5 | 8.7 |
+| `find_fields`, strings, first search | 36.0 | 22.3 |
+| `dataclasses.find_fields` | 2.8 | 5.1 |
+| `pydantic.find_fields` | 4.0 | 5.6 |
 
-`import magic_marker` takes 7.8 ms in a fresh interpreter, and 1.4 ms if the
-standard modules it needs are already loaded. The mypy plugin added about 1% to
-a check of 3000 calls.
+The difference is mostly calls of Python functions, 0.05 µs each, which keep
+the cases apart. Other parts belong to Python itself: half of the time of
+`Field.a` is its failed lookup of the attribute, and more than half of the first
+search in a string with a call is `ast.parse`.
 
-Live annotations are about four times faster to search than strings. To ask
-about several markers, call `get_field_metadata` once. To ask the same question
-on every request, keep the answer yourself: you know when your classes change.
+`import magic_marker` takes 9 ms in a fresh interpreter, and 2 ms if the standard
+modules it needs are already loaded. The mypy plugin added about 1% to a check of
+3000 calls.
+
+Live annotations are about twice as fast to search as strings. To ask about
+several markers, call `get_field_metadata` once. To ask the same question on
+every request, keep the answer yourself: you know when your classes change.
 
 Any row can be measured with `timeit`:
 
@@ -1184,47 +1306,50 @@ State of the same day:
 
 | Check | Result |
 | --- | --- |
-| Tests | 707 pass on Python 3.14 and 3.15; 697 pass and 10 are skipped on 3.13 |
-| Coverage, with branches | 97%, the build fails below 90% |
+| Tests | 1029 pass on Python 3.14 and 3.15; 1019 pass and 10 are skipped on 3.13 |
+| Coverage, with branches | 98%, the build fails below 90% |
 | `ruff` | clean, no function above a complexity of 10 |
 | `mypy`, without untyped definitions | clean for Python 3.13, 3.14 and 3.15, with mypy 2.0 to 2.5 |
 | `pyright` | clean, with the expected errors of `tests/pyright_calls.py` |
-| Ignored type errors in the package | 4 |
-| `import-linter` | layers kept, 1 declared exception |
+| Ignored type errors in the package | 2 |
+| `import-linter` | layers kept, no exceptions |
 | `pip-audit` | no known vulnerabilities in the development tools |
 | Runtime dependencies | none |
-| Size | 2,591 lines of code and docstrings |
+| Size | 3,944 lines of code and docstrings |
 
 CI runs these checks on every push to `master` and on every pull request. The
 tests and `mypy` run on each supported version of Python, and the plugin on each
 minor version of mypy 2.
 
-The optimized code was also reviewed once, before the strict mode, with checks that are not a part
-of the repository:
+The shortcuts were also checked in two ways that are not a part of the
+repository:
 
-- **Old against new.** 12,000 random annotations and 2,100 random pairs of
-  classes got the same answers before and after the optimization.
-- **Live against string.** In 24,000 random annotations every search agreed.
-  `get_metadata` differed only in repeats. The property tests now cover this, and
-  only the repeats in a union are left, see the limits below.
-- **Broken on purpose.** 29 faults were put into the code one at a time, and
-  the tests noticed 21. Tests were added for six more. The last two do not
-  change any answer: one only makes hashes collide, the other concerns
-  attributes that every class has from `object`.
+- **Old against new.** 45,000 sets of answers for generated annotations and 9,000
+  for generated classes were the same before and after, on Python 3.13 and 3.15.
+- **Broken on purpose.** 44 faults were put into the shortcuts and into what a
+  class knows, one at a time. The tests noticed 34, and cases were added for the
+  other ten.
 
 ## Known limits
 
 - **Five expressions** are not read in a string as in live code, all of them
   rare: a marker of a class with its own `__call__`, `Field.exists`,
   `Field.a.exists`, `Field.mro`, and an attribute that only the constructor
-  assigns.
+  assigns. Only running the code would tell what they are, so they are left
+  out, and a strict extraction reports them.
 - **Without `strict=True` a marker that cannot be resolved is not reported.**
   See [Strict search](#strict-search).
-- **Repeats in a union.** Python reduces `Union[A, A]` to `A`. A string keeps
-  both, so `get_metadata` returns the metadata twice. A search is not affected.
-- **`owner` must be a class.** A function or a module works only as long as no
-  name has to be looked up, and then fails with an `AttributeError`. Pass any
-  class of the same module.
+- **Repeats in a union.** Python reduces `A | A` to `A`, and so does
+  `get_metadata` in a string if both are written alike. Equal members that are
+  written differently, or are in a nested `Union[...]`, are returned twice. A
+  search is not affected.
+- **Type arguments of a base class are not applied.** With
+  `class Child(Base[Annotated[int, secret]])` a field `x: T` of `Base` stays
+  `T`, as in `typing.get_type_hints`. Pydantic does apply them, so its models
+  are not affected.
+- **`owner` must be a class.** For a function or a module a `TypeError` is
+  raised as soon as a name has to be looked up. Pass any class of the same
+  module.
 - **Pydantic evaluates annotations itself**, so strings in a model are
   executed.
 - **Aliases and unquoted annotations run code** when Python evaluates them.
