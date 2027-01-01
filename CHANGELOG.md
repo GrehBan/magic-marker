@@ -9,8 +9,13 @@ Before 1.0 a minor version may break the API.
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
 ### Added
 
+- The documentation has pages of its own in `docs`: a guide, an API reference, more
+  recipes, the inner workings, and reports on speed and quality. The tests run all
+  examples and follow all links.
 - `find_unresolved(cls)`, also in both adapters, lists everything that a search
   cannot read in a class. A strict search stops at the first such field.
 
@@ -35,8 +40,9 @@ Before 1.0 a minor version may break the API.
 - A search took exponential time for nested aliases that use a parameter twice,
   such as `Pair = tuple[T, T]`: 4.6 s for 20 levels. So did an extraction that
   found nothing.
-- So did a shallow search of `type` aliases that each use the previous one twice:
-  3 s for a chain of 18.
+- So did a shallow search of `type` aliases that each use the previous one several
+  times with the same argument: 2 s for a chain of 18. With different arguments
+  it still does, see `docs/limits.md`.
 - An inherited field of a pydantic model took exponential time in the same way, and
   a string among the parameters of its `Callable` was overlooked.
 - Aliases with `*Ts` or `**P`, such as `Row = tuple[*Ts]`, lost the metadata of
@@ -166,6 +172,7 @@ The first version, never published as a package. It needed Python 3.15.
 - `is_classvar` and `declared_annotations`.
 - `MarkerRegistry`, and helpers that list and resolve the names in a string.
 
-[Unreleased]: https://github.com/GrehBan/magic-marker/compare/a772fc3...master
+[Unreleased]: https://github.com/GrehBan/magic-marker/compare/8e6cb52...master
+[0.3.0]: https://github.com/GrehBan/magic-marker/compare/a772fc3...8e6cb52
 [0.2.0]: https://github.com/GrehBan/magic-marker/compare/4fff6c8...a772fc3
 [0.1.0]: https://github.com/GrehBan/magic-marker/commit/4fff6c8
