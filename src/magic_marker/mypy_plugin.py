@@ -32,7 +32,7 @@ def _check_version(version: str) -> None:
     if version.partition(".")[0] != _MAJOR:
         raise ImportError(
             f"it needs mypy {_MAJOR}.x and this is {version}, "
-            f"install magic-marker[mypy]"
+            f"install 'mypy>=2.0,<3'"
         )
 
 

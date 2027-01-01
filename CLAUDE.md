@@ -17,6 +17,7 @@ uv run pip-audit
 uv run pytest
 uv run pytest tests/test_marker.py::test_equality_uses_class_and_name   # one test
 uv run pytest --cov                                                     # 90% branch floor
+uv run pytest tests/test_properties_*.py --hypothesis-profile=thorough  # 5,000 new examples each
 uv run --isolated --no-default-groups --group test --with pydantic -p 3.13 pytest      # minimum Python
 ```
 
@@ -50,12 +51,18 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 **Inspection: `introspection.py` over `_walk.py` over `_expression.py` over `_names.py`.**
 - `introspection.py` holds the public functions. `search_fields` and `read_fields` take `(name, annotation, owner)` and serve all three kinds of class; an adapter only has to list its fields that way.
 - `class_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and keeps the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
-- `_walk.py` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike; both end up in `_form`. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments. Live objects are not deduplicated: Python shares equal annotations, so that would lose metadata that a string repeats. Only `type` aliases, equal strings and lists are visited once, which ends recursion.
+- `_walk.py` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike; both end up in `_form`. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments. Live objects are not deduplicated: Python shares equal annotations, so that would lose metadata that a string repeats. Only `type` aliases, equal strings and lists are visited once, which ends recursion. Strings and `type` aliases are read in `scope.text`, which has no type arguments: Python does not substitute inside them either.
 - `_expression.py` is the only reader of a metadata expression in a string. It returns live objects, a `_Written` marker (class, name and how to make it), a `_Display` (list, tuple, set or dictionary) or `MISSING`. `is_same_metadata` is the only comparison.
 - What a walk cannot read is yielded as `UNREAD` (types) or as an `_Unread` stand-in (metadata). Only `_check_read` in `introspection.py` looks at it, for `strict`. A new form that is skipped silently has to be reported this way.
 - A text with a module of its own, such as a `ForwardRef` of a `TypedDict`, gets a scope with a `ModuleNamespace`, and the names of the owner are not used.
 - `_names.py` parses strings and finds names. A `Namespace` lists the dictionaries of one owner and lives for one call, so it is no cache. `resolve_type` in `_walk.py` adds the `typing` forms that were imported for type checkers only.
 - A string means what the live annotation means. `tests/test_parity.py` compares the two over lists of metadata expressions and of types: add a new form there first.
+
+**Property tests: `tests/test_properties_*.py` over `tests/annotation_strategies.py`.**
+- Strategies write source text and `evaluate` asks Python what it means. Do not work the meaning out in a strategy. Where the live and the string path share code, both can be wrong alike, so compare with an independent rule too.
+- Do not set `max_examples` in a test, or the `thorough` profile has no effect. `.github/workflows/properties.yml` runs it weekly; on push and pull requests the examples are fixed.
+- `typing` merges equal members of a union and caches equal annotations, `(1,)` and `(True,)` included. `annotated()` and the marks in `type_expressions` avoid both.
+- After a change to a strategy, break the code on a copy and check that a property fails.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
 - It takes as `owner` the class that declared each field, found by `introspection.class_fields`. Pydantic resolves a name missing there with the names of the subclass, so `_as_declared` falls back to the declaring class for such a field.
@@ -83,4 +90,4 @@ Inspecting a string annotation has no side effects. Keep these when changing the
 
 Ruff enforces a 79-character line length, Google-style docstrings and a McCabe limit of 10. `UP040` and `UP046` are ignored. mypy is strict about untyped definitions and generics.
 
-`README.md` documents the public API with examples, so update it when that API changes.
+`README.md` documents the public API with examples, so update it when that API changes. Record what a user notices under `Unreleased` in `CHANGELOG.md`; a release moves it under the version of `pyproject.toml`, and `uv lock` follows. The package is not on PyPI, where the name belongs to another project.

@@ -45,11 +45,16 @@ From a local checkout:
 uv sync --dev
 ```
 
-Or install the project in another environment:
+Or install it in another environment, from GitHub:
 
 ```bash
-pip install .
+pip install "magic-marker @ git+https://github.com/GrehBan/magic-marker"
 ```
+
+Do not install `magic-marker` from PyPI: that is another project with the same
+name.
+
+[CHANGELOG.md](CHANGELOG.md) lists what each version changes.
 
 ## Quick start
 
@@ -194,8 +199,8 @@ plugins = ["magic_marker.mypy_plugin"]
 ```
 
 The plugin needs mypy 2.x. The `mypy` extra installs a version that fits:
-`pip install "magic-marker[mypy]"`. Without the plugin, mypy from 1.13 works as
-well.
+`pip install "magic-marker[mypy] @ git+https://github.com/GrehBan/magic-marker"`.
+Without the plugin, mypy from 1.13 works as well.
 
 #### Fields without a default
 
@@ -631,7 +636,8 @@ submodules have their own `get_field_metadata`. Both take `shallow`.
 - What a string leaves unknown, such as `Gt(0)` or `Field.a(size=load())`, is
   left out, or is an error with `strict=True`.
 - Items come from left to right, the inner `Annotated` first, and repeat as
-  often as they are written. A `type` alias or an equal string is read once.
+  often as they are written. A `type` alias or an equal string is read once,
+  but with `shallow=True` a generic alias is read at each use.
 
 ## Detecting `ClassVar`
 
@@ -906,7 +912,7 @@ one exception: `Marker.exists` imports the search when it is called.
 | --- | ---: | --- |
 | `dataclasses`, `pydantic` | 106, 199 | List the fields of one kind of class as `(name, annotation, owner)` |
 | `introspection` | 506 | The public functions, the fields of any class, `is_classvar` |
-| `_walk` | 405 | The only traversal of an annotation, live or written |
+| `_walk` | 415 | The only traversal of an annotation, live or written |
 | `_expression` | 484 | The only reader of a metadata expression in a string, the only comparison |
 | `marker` | 513 | Markers: identity, paths, fields, calls, immutability |
 | `_names` | 185 | Parse strings, look names up without running descriptors |
@@ -958,8 +964,10 @@ all follow this. `==` also compares the fields, the search does not.
 
 ### Recursion
 
-A `type` alias, an equal string and a list are visited once per scope. That
-ends recursive aliases such as `type Tree = list[Tree]`. Other objects are
+A `type` alias, an equal string and a list are visited once. Python puts no type
+arguments into a string or a `type` alias, so they mean the same wherever the
+generic alias around them is used. Only a reference with names of its own, such
+as that of a `TypedDict` from another module, is read separately. All this ends recursive aliases such as `type Tree = list[Tree]`. Other objects are
 visited as often as they occur: Python shares equal annotations, so skipping a
 repeated object would lose metadata that is written twice.
 
@@ -1068,6 +1076,9 @@ test_passwords_are_secret()
 | `test_introspection.py` | Searches, names, aliases, recursion, parser limits |
 | `test_extraction.py` | `get_metadata`, `get_field_metadata`, `shallow` |
 | `test_parity.py` | The same expression live and in a string |
+| `test_properties_strings.py` | Generated annotations: live against string, the functions against each other, any text |
+| `test_properties_markers.py` | Generated markers: equality, copies, calls, paths, immutability |
+| `test_properties_fields.py` | Generated classes: inheritance, and the three kinds of class against each other |
 | `test_dataclasses.py`, `test_pydantic.py` | The adapters, with real classes and models |
 | `test_strict.py` | What a strict search reports, and what it does not |
 | `test_typing.py`, `test_mypy_plugin.py` | What mypy infers and rejects |
@@ -1075,7 +1086,22 @@ test_passwords_are_secret()
 | `test_packaging.py`, `test_readme.py` | The source distribution and every example in this file |
 
 Tests that need the lazy annotations of Python 3.14 are skipped on 3.13. A new
-form of metadata or type belongs in the lists of `test_parity.py` first.
+form of metadata or type belongs in the lists of `test_parity.py` first, and in
+the strategies of `annotation_strategies.py` if it combines with others.
+
+The property tests use [hypothesis](https://hypothesis.readthedocs.io). A
+strategy only writes source text, and Python itself says what the text means, so
+the tests do not repeat the logic of the library. A local run tries 100 new
+examples for each property, and CI always tries the same ones. A weekly workflow
+looks for new examples with the `thorough` profile, which tries 5,000. So can
+you:
+
+```bash
+uv run pytest tests/test_properties_*.py --hypothesis-profile=thorough
+```
+
+Keep an example that failed: add it with `@example(...)` and as a test of its
+own.
 
 ## Performance report
 
@@ -1158,7 +1184,7 @@ State of the same day:
 
 | Check | Result |
 | --- | --- |
-| Tests | 666 pass on Python 3.14 and 3.15; 656 pass and 10 are skipped on 3.13 |
+| Tests | 707 pass on Python 3.14 and 3.15; 697 pass and 10 are skipped on 3.13 |
 | Coverage, with branches | 97%, the build fails below 90% |
 | `ruff` | clean, no function above a complexity of 10 |
 | `mypy`, without untyped definitions | clean for Python 3.13, 3.14 and 3.15, with mypy 2.0 to 2.5 |
@@ -1167,19 +1193,20 @@ State of the same day:
 | `import-linter` | layers kept, 1 declared exception |
 | `pip-audit` | no known vulnerabilities in the development tools |
 | Runtime dependencies | none |
-| Size | 2,581 lines of code and docstrings |
+| Size | 2,591 lines of code and docstrings |
 
 CI runs these checks on every push to `master` and on every pull request. The
 tests and `mypy` run on each supported version of Python, and the plugin on each
 minor version of mypy 2.
 
-The optimized code was also reviewed once, before the strict mode, with checks that are not a part of
-the repository:
+The optimized code was also reviewed once, before the strict mode, with checks that are not a part
+of the repository:
 
 - **Old against new.** 12,000 random annotations and 2,100 random pairs of
   classes got the same answers before and after the optimization.
 - **Live against string.** In 24,000 random annotations every search agreed.
-  `get_metadata` differed only in repeats, see the limits below.
+  `get_metadata` differed only in repeats. The property tests now cover this, and
+  only the repeats in a union are left, see the limits below.
 - **Broken on purpose.** 29 faults were put into the code one at a time, and
   the tests noticed 21. Tests were added for six more. The last two do not
   change any answer: one only makes hashes collide, the other concerns
