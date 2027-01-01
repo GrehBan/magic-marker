@@ -171,7 +171,7 @@ The first version, never published as a package. It needed Python 3.15.
 - `is_classvar` and `declared_annotations`.
 - `MarkerRegistry`, and helpers that list and resolve the names in a string.
 
-[Unreleased]: https://github.com/GrehBan/magic-marker/compare/8e6cb52...master
-[0.3.0]: https://github.com/GrehBan/magic-marker/compare/a772fc3...8e6cb52
+[Unreleased]: https://github.com/GrehBan/magic-marker/compare/80a05a3...master
+[0.3.0]: https://github.com/GrehBan/magic-marker/compare/a772fc3...80a05a3
 [0.2.0]: https://github.com/GrehBan/magic-marker/compare/4fff6c8...a772fc3
 [0.1.0]: https://github.com/GrehBan/magic-marker/commit/4fff6c8
