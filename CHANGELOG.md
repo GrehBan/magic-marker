@@ -41,8 +41,7 @@ Before 1.0 a minor version may break the API.
   such as `Pair = tuple[T, T]`: 4.6 s for 20 levels. So did an extraction that
   found nothing.
 - So did a shallow search of `type` aliases that each use the previous one several
-  times with the same argument: 2 s for a chain of 18. With different arguments
-  it still does, see `docs/limits.md`.
+  times, with the same argument or with different ones: 1 to 2 s for a chain of 18.
 - An inherited field of a pydantic model took exponential time in the same way, and
   a string among the parameters of its `Callable` was overlooked.
 - Aliases with `*Ts` or `**P`, such as `Row = tuple[*Ts]`, lost the metadata of

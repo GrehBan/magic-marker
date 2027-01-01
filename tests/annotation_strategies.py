@@ -119,6 +119,7 @@ type Plain = Annotated[int, inst]
 type Tag[X] = Annotated[X, inst]
 type Drop[X] = int
 type Nested[X] = Tag[X] | None
+type Twice[X] = Tag[X] | Tag[list[X]]
 type Two[X, Y] = dict[Y, Annotated[X, k]]
 type Recursive[X] = X | list[Recursive[X]]
 type Second[X, Y] = Y
@@ -139,7 +140,7 @@ class Box(Generic[T]):
     """A generic class."""
 
 
-ALIASES = (Plain, Tag, Drop, Nested, Two, Recursive, Second, Either)
+ALIASES = (Plain, Tag, Drop, Nested, Twice, Two, Recursive, Second, Either)
 
 
 def evaluate(source: str, **names: object) -> Any:
@@ -441,6 +442,7 @@ _ONE = [
     "Box[{}]",
     "Tag[{}]",
     "Nested[{}]",
+    "Twice[{}]",
     "Recursive[{}]",
     "Drop[{}]",
     "Old[{}]",

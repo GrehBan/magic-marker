@@ -15,7 +15,7 @@ there.
 | `dataclasses`, `pydantic` | 136, 258 | List the fields of one kind of class as `(name, annotation, owner)` |
 | `introspection` | 624 | The public functions, the fields of any class, `is_classvar` |
 | `_shortcut` | 510 | Reads common annotations without a walk |
-| `_walk` | 642 | Reads any annotation, live or written |
+| `_walk` | 724 | Reads any annotation, live or written |
 | `_expression` | 612 | The only reader of a metadata expression in a string, the only comparison |
 | `marker` | 741 | Markers: identity, paths, fields, calls, immutability |
 | `_names` | 236 | Parse strings, look names up without running descriptors |
@@ -181,8 +181,10 @@ The reference. It keeps a stack of entries, each of a kind, an item and a scope:
   yielded. `end` remembers that a part has been left.
 - **Scopes.** A scope holds what a text is read with: the names of a forward
   reference, a module of its own, and the arguments of the type parameters. There
-  is one scope for each module and for each different use of an alias, or aliases
-  that refer to each other would never end.
+  is one scope for each module, or aliases that refer to each other would never
+  end. A search has one scope for all uses of a generic alias and keeps the
+  arguments of each use in it. An extraction has one for each different use, as it
+  has to repeat what it finds.
 
 `_object` and `_node` take a live object or a syntax tree apart, and both hand
 `head[arguments]` to `_form`. So one function decides what `shallow` stops at and

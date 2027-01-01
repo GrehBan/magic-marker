@@ -22,8 +22,7 @@ What makes the common cases fast:
 - **No markers during a search.** Names are compared instead. This is also what
   keeps a search free of side effects.
 - **Shared parts are visited once.** The time depends on the length of an
-  annotation, and not on the number of ways through it. There is
-  [one exception](limits.md#chains-of-generic-aliases).
+  annotation, and not on the number of ways through it.
 - **A marker class knows its names.** When it is created, it notes which names
   are taken and which fields are plain values. One comparison then tells that
   each name in `Field.a.b.c` is a child, or that a call may set its fields
@@ -106,15 +105,19 @@ version 0.2.0 went all of them in 4.6 s. Each shared part is now visited once:
 | Annotation | 0.2.0 | Now |
 | --- | ---: | ---: |
 | `Pair[Pair[...]]` in a string, 20 levels | 4.6 s | 0.09 ms |
-| A chain of 18 `type` aliases with `shallow=True`, each using the last one three times | 1.8 s | 0.9 ms |
+| A chain of 18 `type` aliases with `shallow=True`, each using the last one three times with the same argument | 1.8 s | 0.13 ms |
+| The same, using it twice with different arguments | 0.9 s | 0.12 ms |
 
-With `shallow=True` one form still grows like this, see
-[Known limits](limits.md#chains-of-generic-aliases).
+Generic aliases need more than that. In the last row no two uses are alike, as
+each has another argument. But which parameters of an alias are read depends on
+its body alone. So a search reads the body once, collects the arguments of all
+uses, and visits those of a parameter that it has met.
 
 An extraction cannot simply skip what it has seen, as
 `tuple[Annotated[int, a], Annotated[int, a]]` has to give `a` twice, and Python
 shares the two equal parts. It skips a part only if the visit before found
-nothing in it.
+nothing in it. In aliases that are nested three deep it looks ahead with a search,
+and leaves out a use without metadata.
 
 ## Different markers have different hashes
 

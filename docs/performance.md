@@ -163,8 +163,7 @@ The marker inside nested `list[...]`:
 | 10,000 | 5084 | `AnnotationTooComplexError` |
 
 Both grow in a straight line. The jump between 10 and 100 is where the walk takes
-over. The parser of Python stops at 200 brackets. One form still takes
-exponential time, see [Known limits](limits.md#chains-of-generic-aliases).
+over. The parser of Python stops at 200 brackets.
 
 ## Against other ways
 

@@ -4,7 +4,7 @@ State of January 1, 2027, version 0.3.0:
 
 | Check | Result |
 | --- | --- |
-| Tests | 1076 pass on Python 3.14 and 3.15; 1066 pass and 10 are skipped on 3.13 |
+| Tests | 1087 pass on Python 3.14 and 3.15; 1077 pass and 10 are skipped on 3.13 |
 | Coverage, with branches | 98%, the build fails below 90% |
 | `ruff` | clean, no function above a complexity of 10 |
 | `mypy`, without untyped definitions | clean for Python 3.13, 3.14 and 3.15, with mypy 2.0 and 2.5; CI also runs the versions between |
@@ -13,7 +13,7 @@ State of January 1, 2027, version 0.3.0:
 | `import-linter` | layers kept, no exceptions |
 | `pip-audit` | no known vulnerabilities in the development tools |
 | Runtime dependencies | none |
-| Size | 3,944 lines of code and docstrings |
+| Size | 4,026 lines of code and docstrings |
 
 CI runs these checks on every push to `master` and on every pull request. The
 tests and `mypy` run on each supported version of Python, and the plugin on each
@@ -34,7 +34,7 @@ repository:
 | --- | ---: | ---: | ---: |
 | `introspection` | 225 | 98% | 98% |
 | `_shortcut` | 266 | 99% | 99% |
-| `_walk` | 335 | 98% | 99% |
+| `_walk` | 379 | 99% | 99% |
 | `_expression` | 353 | 98% | 98% |
 | `marker` | 353 | 98% | 98% |
 | `_names` | 142 | 98% | 98% |
@@ -51,7 +51,7 @@ Python, and the handling of a `RecursionError` that no test could bring about.
 | Part | Lines |
 | --- | ---: |
 | `marker` | 741 |
-| `_walk` | 642 |
+| `_walk` | 724 |
 | `introspection` | 624 |
 | `_expression` | 612 |
 | `_shortcut` | 510 |
@@ -61,10 +61,10 @@ Python, and the handling of a `RecursionError` that no test could bring about.
 | `mypy_plugin` | 101 |
 | `_compat` | 47 |
 | `__init__` | 37 |
-| **The package**, with docstrings | **3,944** |
-| The tests | 6,340 |
+| **The package**, with docstrings | **4,026** |
+| The tests | 6,418 |
 
-The documentation has 19 pages and 51 examples that the tests run.
+The documentation has 19 pages and 50 examples that the tests run.
 
 ## What the checks do not show
 

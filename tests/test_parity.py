@@ -593,6 +593,82 @@ def test_shared_parameters_take_no_exponential_time() -> None:
         assert not has_metadata(annotation, k, Model, shallow=True)
 
 
+def alias_chain(first: str, step: str, depth: int = 60) -> Any:
+    """Make ``type`` aliases that each use the one before, return the last."""
+    names = dict(globals())
+    exec(f"type A0[X] = {first}", names)
+    for index in range(1, depth):
+        body = step.replace("Last", f"A{index - 1}")
+        exec(f"type A{index}[X] = {body}", names)
+    return names[f"A{depth - 1}"]
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "Last[X] | Last[list[X]]",
+        "Last[list[X]] | Last[X]",
+        "Last[X] | Last[X | None]",
+        "Last[Last[X]] | None",
+    ],
+)
+def test_different_arguments_take_no_exponential_time(step: str) -> None:
+    """Each alias has 2**n uses, and its body is the same in all of them."""
+    plain = alias_chain("X | None", step)
+    marked = alias_chain("Annotated[X, k] | None", step)
+    unread = alias_chain("X | 'Missing'", step)
+
+    assert not has_metadata(plain[int], k, Model, shallow=True)
+    assert has_metadata(plain[Annotated[int, k]], k, Model, shallow=True)
+    assert has_metadata(marked[int], k, Model, shallow=True)
+    assert not has_metadata(marked[int], n, Model, shallow=True)
+    assert get_metadata(plain[int], Model, shallow=True) == ()
+    beside = Annotated[plain[int], n]
+    assert get_metadata(beside, Model, shallow=True) == (n,)
+    for read in (
+        lambda: has_metadata(unread[int], k, Model, shallow=True, strict=True),
+        lambda: get_metadata(unread[int], Model, shallow=True, strict=True),
+    ):
+        with pytest.raises(UnresolvedAnnotationError, match="'Missing'"):
+            read()
+
+
+def test_argument_is_repeated_where_it_is_read() -> None:
+    """Only one of the two uses lets it through a shallow extraction."""
+    chain = alias_chain("X | None", "Last[X] | Last[list[X]]")
+
+    annotation = chain[Annotated[int, k]]
+    assert get_metadata(annotation, Model, shallow=True) == (k,)
+
+
+type Endless[X, Y = Endless[X]] = X | Y
+type Around[X] = Back[X]
+type Back[X, Y = Around[X]] = X | Y
+type Follow[X, Y = X] = Annotated[int, 1] | Y
+
+
+@pytest.mark.parametrize("alias", ["Endless", "Back", "Around"])
+@pytest.mark.parametrize("shallow", [False, True])
+def test_default_that_uses_its_own_alias_ends(
+    alias: str, shallow: bool
+) -> None:
+    """Python does not mind such a default, as it evaluates it lazily."""
+    source = f"{alias}[Annotated[int, n]]"
+    for annotation in (source, eval(source)):
+        assert has_metadata(annotation, n, Model, shallow=shallow)
+        assert not has_metadata(annotation, k, Model, shallow=shallow)
+        assert get_metadata(annotation, Model, shallow=shallow) == (n,)
+
+
+def test_uses_of_an_alias_do_not_mix() -> None:
+    """A default means the arguments of its own use, not those of another."""
+    hidden = "Follow[int] | Follow[Annotated[int, k], str]"
+    shown = "Follow[Annotated[int, k]] | Follow[int, str]"
+    for source, found in ((hidden, False), (shown, True)):
+        for annotation in (source, eval(source)):
+            assert has_metadata(annotation, k, Model, shallow=True) is found
+
+
 @pytest.mark.parametrize(
     ("form", "expected"),
     [

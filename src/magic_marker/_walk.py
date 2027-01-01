@@ -72,6 +72,9 @@ UNREAD: Final = "unread"
 # The types of ``Annotated[...]``, and of ``ClassVar[...]`` and the like.
 ANNOTATED: Final[Any] = type(Annotated[int, 0])
 FORM: Final[Any] = type(ClassVar[int])
+# An extraction looks ahead only in aliases that are nested so deeply. Few are,
+# and looking takes as long as reading.
+_NESTED = 3
 _PARAMETERS = (TypeVar, TypeVarTuple, ParamSpec)
 # Expressions that may be a part of a type and are not one themselves.
 _PARTS = (ast.Constant, ast.List, ast.Tuple, ast.Starred)
@@ -108,7 +111,7 @@ class _Scope:
         self.names = names
         self.namespace = namespace
         # Type arguments, and the aliases that are being expanded.
-        self.bindings: Mapping[object, _Binding] = {}
+        self.bindings: Mapping[object, _Binding | _Slot] = {}
         self.expanding: frozenset[int] = frozenset()
         # The scope of strings and ``type`` aliases inside. Python puts no
         # type arguments into them, so they mean the same wherever the alias
@@ -116,7 +119,9 @@ class _Scope:
         self.text = self
 
     def bind(
-        self, bindings: Mapping[object, _Binding], expanding: frozenset[int]
+        self,
+        bindings: Mapping[object, _Binding | _Slot],
+        expanding: frozenset[int],
     ) -> _Scope:
         """Return this scope with other type arguments."""
         bound = _Scope(self.names, self.namespace)
@@ -128,6 +133,19 @@ class _Scope:
 
 # What a type parameter stands for: entries of the stack with one scope.
 type _Binding = tuple[str, Sequence[object], _Scope]
+
+
+class _Slot:
+    """What a type parameter stands for in all uses of its alias."""
+
+    __slots__ = ("arguments", "is_read")
+
+    def __init__(self) -> None:
+        """Start without a use."""
+        self.arguments: list[_Binding] = []
+        # Whether the parameter was found where its arguments are visited.
+        self.is_read = False
+
 
 _ROOT = _Scope()
 
@@ -160,11 +178,17 @@ class _Walk:
             tuple[int, tuple[int, ...], _Scope],
             tuple[Sequence[object], _Scope],
         ] = {}
+        # For a search, one scope for all uses of an alias.
+        self._bodies: dict[tuple[int, _Scope], _Scope] = {}
 
     def __call__(self, annotation: object) -> Iterator[tuple[str, object]]:
         """Yield ``META`` and ``ALIAS`` entries that ``annotation`` has."""
+        self._stack.append((_OBJECT, annotation, _ROOT))
+        return self._visit()
+
+    def _visit(self) -> Iterator[tuple[str, object]]:
+        """Visit what is scheduled."""
         stack = self._stack
-        stack.append((_OBJECT, annotation, _ROOT))
         while stack:
             kind, item, scope = stack.pop()
             if kind is _OBJECT:
@@ -266,7 +290,12 @@ class _Walk:
     def _variable(self, variable: object, scope: _Scope) -> None:
         """Visit the arguments that a type parameter stands for, if any."""
         bound = scope.bindings.get(variable)
-        if bound and self._enter(bound, scope):
+        if isinstance(bound, _Slot):
+            if not bound.is_read:
+                bound.is_read = True
+                for argument in reversed(bound.arguments):
+                    self._push(*argument)
+        elif bound and self._enter(bound, scope):
             self._push(*bound)
 
     def _alias_body(
@@ -371,7 +400,10 @@ class _Walk:
         if not self.shallow:
             # An alias follows its arguments.
             self._reference(form, in_module, scope)
-            if isinstance(form, TypeAliasType):
+            if (
+                isinstance(form, TypeAliasType)
+                and id(form) not in scope.expanding
+            ):
                 missing = form.__type_params__[len(arguments) :]
                 for parameter in reversed(missing):
                     self._push(*self._default(form, parameter, {}, scope))
@@ -393,7 +425,20 @@ class _Walk:
         """Visit a generic alias with its parameters bound to arguments."""
         if id(alias) in scope.expanding:
             return
-        # Aliases that use each other twice would multiply as well.
+        if not self.repeats:
+            self._expand_once(alias, parameters, arguments, scope, kind)
+            return
+        if len(scope.expanding) >= _NESTED:
+            # Aliases that use each other twice multiply, so nothing is
+            # repeated that has no metadata.
+            search = _Walk(self.namespace, self.shallow, repeats=False)
+            search._expand_once(alias, parameters, arguments, scope, kind)
+            found = list(search._visit())
+            if not any(k is META and is_known(item) for k, item in found):
+                # Only a strict extraction looks at these.
+                for entry in reversed(found):
+                    self._stack.append((*entry, scope))
+                return
         use = id(alias), tuple(map(id, arguments)), scope
         if use not in self._uses:
             bindings = self._bind(alias, parameters, arguments, scope, kind)
@@ -401,12 +446,47 @@ class _Walk:
             # The arguments are kept so that their ids stay unique.
             self._uses[use] = arguments, inner
         inner = self._uses[use][1]
-        if not self._enter(inner, inner):
-            return
+        if self._enter(inner, inner):
+            self._push_body(alias, inner)
+
+    def _push_body(self, alias: object, inner: _Scope) -> None:
+        """Schedule what a generic alias stands for."""
         if isinstance(alias, TypeAliasType):
             self._stack.append(self._alias_body(alias, inner))
         else:
             self._stack.append((_OBJECT, alias, inner))
+
+    def _expand_once(
+        self,
+        alias: object,
+        parameters: Sequence[object],
+        arguments: Sequence[object],
+        scope: _Scope,
+        kind: str,
+    ) -> None:
+        """Visit a generic alias for a search, its body only the first time.
+
+        Aliases that use each other twice, with other arguments each time,
+        have 2**n different uses. But which parameters are read depends on the
+        body alone. So the arguments of all uses are collected, and those of a
+        parameter that is read are visited.
+        """
+        use = id(alias), tuple(map(id, arguments))
+        if not self._is_new(use, arguments, scope):
+            return
+        body = id(alias), scope.text
+        inner = self._bodies.get(body)
+        if inner is None:
+            slots = {parameter: _Slot() for parameter in parameters}
+            inner = scope.text.bind(slots, frozenset((id(alias),)))
+            self._bodies[body] = inner
+            self._push_body(alias, inner)
+        bindings = self._bind(alias, parameters, arguments, scope, kind)
+        for parameter, bound in bindings.items():
+            slot = cast("_Slot", inner.bindings[parameter])
+            slot.arguments.append(bound)
+            if slot.is_read:
+                self._push(*bound)
 
     def _bind(
         self,
@@ -445,11 +525,13 @@ class _Walk:
     ) -> _Binding:
         """Return what a parameter without an argument stands for.
 
-        It may be one of the parameters before it, which ``bindings`` has.
+        It may be one of the parameters before it, which ``bindings`` has, or
+        use the alias itself, which would never end.
         """
         source = alias if isinstance(alias, TypeAliasType) else parameter
+        expanding = scope.expanding | {id(alias)}
         scope = self._home_scope(source, scope.text)
-        scope = scope.bind(dict(bindings), frozenset())
+        scope = scope.bind(dict(bindings), expanding)
         try:
             default = cast("Any", parameter).__default__
         except Exception:

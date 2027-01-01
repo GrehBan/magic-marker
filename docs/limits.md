@@ -34,21 +34,6 @@ With `class Child(Base[Annotated[int, secret]])` a field `x: T` of `Base` stays
 `T`, as in `typing.get_type_hints`, and **`strict=True` does not report it**.
 Pydantic does apply the arguments, so its models are not affected.
 
-## Chains of generic aliases
-
-With `shallow=True`, a chain of generic aliases takes exponential time if each one
-uses the one before it twice with *different* arguments:
-
-```python
-type A1[T] = T | None
-type A2[T] = A1[T] | A1[list[T]]
-type A3[T] = A2[T] | A2[list[T]]
-```
-
-Ten such levels take 12 ms, 14 take 0.14 s and 18 take 2.7 s, about three times
-as long as in 0.2.0. With equal
-arguments, without parameters, or without `shallow` there is no such growth.
-
 ## The owner is a class
 
 For a function or a module a `TypeError` is raised as soon as a name has to be
