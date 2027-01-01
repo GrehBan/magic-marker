@@ -145,7 +145,7 @@ def test_rejects_a_plain_class() -> None:
 
 
 _HEADER = (
-    "from typing import Annotated, Generic, Optional, TypeVar\n"
+    "from typing import Annotated, Generic, Literal, Optional, TypeVar\n"
     "from annotated_types import Gt\n"
     "from pydantic import BaseModel, Field\n"
     "from magic_marker import Marker\n"
@@ -193,6 +193,16 @@ def _two_modules(
             f"class Base:\n    f: Optional[{_ANNOTATION}]\n",
             "Leaf = int\n" + _PLAIN_CHILD,
         ),
+        (
+            "class Base:\n"
+            "    f: \"dict[str, 'Annotated[Leaf, secret]'] | None\"\n",
+            "Leaf = int\n" + _PLAIN_CHILD,
+        ),
+        (
+            "class Base:\n"
+            "    f: \"Annotated[Literal['Leaf'], 'Leaf', secret]\"\n",
+            "Leaf = int\n" + _PLAIN_CHILD,
+        ),
         ("Leaf = int\n" + _MODEL, "Leaf = str\n" + _CHILD),
         ("Leaf = int\n" + _MIXIN, "Leaf = str\n" + _PLAIN_CHILD),
     ],
@@ -204,6 +214,8 @@ def _two_modules(
         "mixin",
         "mixin_child_has_the_name",
         "mixin_optional",
+        "mixin_nested_string",
+        "mixin_values_are_not_names",
         "model_shadowed",
         "mixin_shadowed",
     ],
@@ -239,7 +251,7 @@ def test_mixin_field_keeps_its_constraints(
 def test_resolvable_mixin_field_is_left_to_pydantic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A marker built inside the string is known to pydantic only."""
+    """A field without unbound names keeps what pydantic evaluated."""
     _, local = _two_modules(
         monkeypatch,
         "class Base:\n    f: \"Annotated[int, Marker('inline')]\"\n",
@@ -247,3 +259,75 @@ def test_resolvable_mixin_field_is_left_to_pydantic(
     )
 
     assert find_fields(vars(local)["Child"], Marker("inline")) == ["f"]
+
+
+def test_mixin_field_does_not_repeat_its_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pydantic adds only what the string of the mixin does not tell."""
+    module = ModuleType("fake_mixin")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    source = """
+from typing import Annotated
+from annotated_types import Gt
+from magic_marker import Marker
+
+class Tag(Marker):
+    size: int = 0
+
+limit = Gt(1)
+
+class Mixin:
+    value: "Annotated[Leaf, Tag, 'doc', limit, Gt(0), Tag.a(size=1)]"
+"""
+    exec(source, module.__dict__)
+    # The names of the subclass hide those of the mixin.
+    other = ModuleType("fake_child")
+    monkeypatch.setitem(sys.modules, other.__name__, other)
+    source = """
+from annotated_types import Gt
+from fake_mixin import Mixin, limit
+from magic_marker import Marker
+from pydantic import BaseModel
+from typing import Annotated
+
+Leaf = int
+
+class Tag(Marker):
+    size: int = 0
+
+class Child(Mixin, BaseModel):
+    pass
+"""
+    exec(source, other.__dict__)
+
+    metadata = get_field_metadata(other.Child)["value"]
+
+    assert metadata == (
+        module.Tag,
+        "doc",
+        module.limit,
+        module.Tag.a(size=1),
+        type(module.limit)(0),
+    )
+    assert find_fields(other.Child, module.Tag) == ["value"]
+    assert find_fields(other.Child, other.Tag) == []
+
+
+def test_redeclared_field_has_the_meaning_of_the_subclass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the base could not resolve no longer matters."""
+    source = "from pydantic import BaseModel\ntag = object()\n"
+    for name, text in {
+        "fake_base": "class Base(BaseModel):\n    f: 'Annotated[Leaf, tag]'\n",
+        "fake_child": "from fake_base import Base\nLeaf = int\n"
+        "class Child(Base):\n    f: 'Annotated[Leaf, tag]'\n",
+    }.items():
+        module = ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, module)
+        exec("from typing import Annotated\n" + source + text, vars(module))
+    base_tag = vars(sys.modules["fake_base"])["tag"]
+
+    assert find_fields(module.Child, module.tag) == ["f"]
+    assert find_fields(module.Child, base_tag) == []

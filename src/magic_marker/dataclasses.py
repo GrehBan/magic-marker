@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import Field, fields
-from typing import TYPE_CHECKING, Any
+from dataclasses import fields
+from typing import TYPE_CHECKING
 
-from magic_marker.introspection import get_metadata, has_metadata
+from magic_marker.introspection import (
+    AnnotatedField,
+    check_class,
+    read_fields,
+    search_fields,
+)
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
@@ -14,7 +19,18 @@ if TYPE_CHECKING:
 def get_field_annotations(
     cls: type[DataclassInstance],
 ) -> dict[str, object]:
-    """Return the annotations that a dataclass collected for its fields."""
+    """Return the annotations that ``find_fields`` searches.
+
+    Args:
+        cls: Dataclass whose fields are read.
+
+    Returns:
+        Annotations by field name, in the same order.
+
+    Raises:
+        TypeError: ``cls`` is not a dataclass.
+    """
+    check_class(cls)
     return {field.name: field.type for field in fields(cls)}
 
 
@@ -36,21 +52,13 @@ def find_fields(
         Field names in the order of ``dataclasses.fields``.
 
     Raises:
-        TypeError: ``cls`` is not a dataclass.
         AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a dataclass, or a string calls a marker
+            with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    return [
-        field.name
-        for field in fields(cls)
-        if has_metadata(
-            field.type,
-            target,
-            _declaring_class(cls, field),
-            shallow=shallow,
-        )
-    ]
+    return search_fields(_fields(cls), target, shallow)
 
 
 def get_field_metadata(
@@ -66,27 +74,22 @@ def get_field_metadata(
         Metadata by field name, as ``get_metadata`` returns it.
 
     Raises:
-        TypeError: ``cls`` is not a dataclass.
         AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a dataclass, or a string calls a marker
+            with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    return {
-        field.name: get_metadata(
-            field.type, _declaring_class(cls, field), shallow=shallow
-        )
-        for field in fields(cls)
-    }
+    return read_fields(_fields(cls), shallow)
 
 
-def _declaring_class(cls: type, field: Field[Any]) -> type:
-    """Find the class that declared a field.
-
-    Subclasses share the ``Field`` object of their base, so the first class in
-    reverse MRO order that holds this very object declared it.
-    """
-    return next(
-        base
-        for base in reversed(cls.__mro__)
-        if vars(base).get("__dataclass_fields__", {}).get(field.name) is field
-    )
+def _fields(cls: type[DataclassInstance]) -> list[AnnotatedField]:
+    """List each field with its annotation and the class declaring it."""
+    check_class(cls)
+    # Subclasses share the ``Field`` objects of their bases, so the first
+    # class in reverse MRO order that holds an object declared the field.
+    owners: dict[int, type] = {}
+    for base in reversed(cls.__mro__):
+        for field in vars(base).get("__dataclass_fields__", {}).values():
+            owners.setdefault(id(field), base)
+    return [(f.name, f.type, owners[id(f)]) for f in fields(cls)]

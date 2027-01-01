@@ -1,0 +1,480 @@
+"""A string annotation means what the same live annotation means."""
+
+import typing
+from collections.abc import Callable
+from typing import (
+    Annotated,
+    Any,
+    ClassVar,
+    Generic,
+    TypeVar,
+    Union,
+)
+
+import pytest
+
+from magic_marker import (
+    AnnotationTooComplexError,
+    Marker,
+    UnknownMarkerError,
+    get_metadata,
+    has_metadata,
+    is_classvar,
+)
+
+
+class Field(Marker):
+    """An open marker class with a field."""
+
+    size: int = 0
+    shared = Marker("shared")
+
+
+class Rated(Marker):
+    """A marker class with its own constructor."""
+
+    def __init__(self, label: str | None = None, rate: int = 0) -> None:
+        """Rename the first parameter."""
+        super().__init__(label)
+        self.rate = rate
+
+
+class Closed(Marker, paths=("a.b",)):
+    """A marker class with declared paths."""
+
+
+class Model:
+    """The owner of the annotations."""
+
+
+inst = Field.a
+conf = Field(size=3)
+NAME = "a"
+SIZE = 7
+METAS = (Field.a, Field.b)
+
+EXPRESSIONS = [
+    # Names and paths.
+    "Field",
+    "Field.a",
+    "Field.a.b",
+    "Field.name",
+    "inst",
+    "inst.b",
+    "conf",
+    "conf.a",
+    "Closed.a.b",
+    "Marker.Field",
+    # Calls of a class.
+    "Field('a')",
+    "Field('a.b')",
+    "Field('a', size=1)",
+    "Field(marker_name='a')",
+    "Field()",
+    "Field(size=1)",
+    "Marker('Field')",
+    "Rated('a')",
+    "Rated('a', 2)",
+    "Rated(rate=2)",
+    "Rated(label='a')",
+    "Closed('a')",
+    # Calls of a marker.
+    "Field.a()",
+    "Field.a(size=1)",
+    "Field.a(size=-1)",
+    "Field.a(size=(1, 2))",
+    "inst(size=1)",
+    "conf(size=1)",
+    "Rated.a(rate=2)",
+    # Chains.
+    "Field('a').b",
+    "Field().a",
+    "Field(size=1).a",
+    "Field(size=1)(size=2)",
+    "Field.a(size=1).b",
+    "Field.a(size=1)(size=2)",
+    "Field.a(size=1).b(size=2).c",
+    "inst(size=1).b",
+    "Marker('Field').a",
+    "Closed('a').b",
+    "Closed().a",
+    # Arguments that are names or markers.
+    "Field(NAME)",
+    "Field(NAME).b",
+    "Field(size=SIZE)",
+    "Field.a(size=SIZE)",
+    "Field.a(size=Field.b)",
+    "Field.a(size=Field('b', size=1))",
+    # Attributes that a marker has.
+    "Field.size",
+    "Field.a.size",
+    "inst.size",
+    "conf.size",
+    "Field.a.shared",
+    "Field.a.shared.b",
+    "Rated.rate",
+    # Other metadata.
+    "5",
+    "-5",
+    "1.5",
+    "True",
+    "None",
+    "'doc'",
+    "b'doc'",
+    "(1, 2)",
+    "[1]",
+    "{'a': 1}",
+    "{1, 2}",
+    "[Field.a, [inst]]",
+    "(Field.a, SIZE)",
+    "{'a': Field.a}",
+    "[*METAS, 1]",
+    "*METAS",
+    "*(Field.a, 5)",
+    "Field.a(size=[Field.b])",
+    "Field(*['a'])",
+    "len",
+    "Model",
+]
+
+TARGETS = [
+    Field,
+    Field.a,
+    Field.b,
+    Field.a.b,
+    Field.a.b.c,
+    Field.shared,
+    Field.shared.b,
+    Marker("Field"),
+    Marker("Field.a"),
+    Rated,
+    Rated.a,
+    Rated.rate,
+    Closed.a,
+    Closed.a.b,
+    0,
+    3,
+    5,
+    -5,
+    1.5,
+    True,
+    1,
+    None,
+    # Equal to the constant in the string, but another object.
+    "".join(["d", "oc"]),
+    b"".join([b"d", b"oc"]),
+    len,
+    Model,
+]
+
+
+@pytest.mark.parametrize("expression", EXPRESSIONS)
+def test_string_means_the_same_as_live(expression: str) -> None:
+    """Searches, ``exists`` and extraction do not see the difference."""
+    source = f"Annotated[int, {expression}]"
+    live = eval(source)
+
+    for target in TARGETS:
+        expected = has_metadata(live, target, Model)
+        assert has_metadata(source, target, Model) is expected, target
+        if isinstance(target, (Marker, type(Marker))):
+            assert target.exists(source, Model) is expected
+    found, expected_items = (get_metadata(a, Model) for a in (source, live))
+    assert found == expected_items == live.__metadata__
+    assert [type(item) for item in found] == [
+        type(item) for item in live.__metadata__
+    ]
+    # What is extracted is what a search finds.
+    for item in found:
+        if not isinstance(item, (tuple, list, dict, set)):
+            assert has_metadata(source, item, Model)
+
+
+@pytest.mark.parametrize(
+    ("expression", "error"),
+    [
+        ("Closed.typo", UnknownMarkerError),
+        ("Closed('typo')", UnknownMarkerError),
+        ("Closed('a').typo", UnknownMarkerError),
+        ("Closed.a(size=Closed.typo)", UnknownMarkerError),
+        ("Field.a(typo=1)", TypeError),
+        ("Field(typo=1)", TypeError),
+        ("Field.a(exists=1)", TypeError),
+        ("Field.a(marker_name='b')", TypeError),
+        ("Field.a('b')", TypeError),
+        ("Field('a', 1)", TypeError),
+        ("Field('a', marker_name='b')", TypeError),
+        ("Marker()", TypeError),
+    ],
+)
+def test_string_fails_as_live_does(
+    expression: str, error: type[Exception]
+) -> None:
+    """A mistake is reported by the search and by the extraction."""
+    source = f"Annotated[int, {expression}]"
+
+    with pytest.raises(error):
+        eval(source)
+    with pytest.raises(error):
+        has_metadata(source, Field.a, Model)
+    with pytest.raises(error):
+        get_metadata(source, Model)
+
+
+class Custom(Marker):
+    """A marker class whose call does something else."""
+
+    def __call__(self, *args: object) -> "Custom":
+        """Return another marker."""
+        return Custom("changed")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "boom()",
+        "1 + 1",
+        "Field(boom())",
+        "Field(**options)",
+        "Field(*options)",
+        "Field('a' + 'b')",
+        "Custom.a(1)",
+        "Field.mro",
+        "Field.exists",
+        "Field.a.exists",
+        "Field.a._hidden",
+        "Rated.a.rate",
+        "undefined",
+        "undefined.a",
+        "[Field.a for _ in range(1)]",
+        "[boom()]",
+        "{**options}",
+        "*options",
+        "*{Field.a}",
+    ],
+)
+def test_what_needs_evaluation_is_left_out(expression: str) -> None:
+    """Neither operation guesses what only running the code would tell."""
+    source = f"Annotated[int, {expression}]"
+
+    assert get_metadata(source, Model) == ()
+    assert not any(has_metadata(source, t, Model) for t in TARGETS)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "Field.a(size=boom())",
+        "Field('a', size=boom())",
+        "Field.a(**options)",
+        "Field.a(size=boom())(size=1)",
+    ],
+)
+def test_unknown_arguments_hide_the_object_only(expression: str) -> None:
+    """The marker is known, but there is no object to return."""
+    source = f"Annotated[int, {expression}]"
+
+    assert has_metadata(source, Field.a, Model)
+    assert get_metadata(source, Model) == ()
+    # A child does not inherit the fields, so it is known again.
+    child = f"Annotated[int, {expression}.b]"
+    assert get_metadata(child, Model) == (Field.a.b,)
+
+
+def test_search_creates_no_marker() -> None:
+    """Only extraction runs a constructor."""
+    created = []
+
+    class Counted(Marker):
+        def __init__(self, marker_name: str | None = None) -> None:
+            created.append(marker_name)
+            super().__init__(marker_name)
+
+    class Owner:
+        tag = Counted
+
+    target = Counted.a
+    created.clear()
+    for source in ("tag.a", "tag('a')", "tag('a')()", "tag().a"):
+        assert has_metadata(f"Annotated[int, {source}]", target, Owner)
+    assert created == []
+
+
+def test_arbitrary_objects_are_not_compared() -> None:
+    """Identity decides, as the ``==`` of metadata may do anything."""
+
+    class Loud:
+        def __eq__(self, other: object) -> bool:
+            raise AssertionError("compared")
+
+        __hash__ = None  # type: ignore[assignment]
+
+    loud = Loud()
+
+    class Owner:
+        value = loud
+
+    for source in ("value", "Field.a(size=value)", "Field.a"):
+        assert not has_metadata(f"Annotated[int, {source}]", Loud(), Owner)
+        assert not has_metadata(f"Annotated[int, {source}]", "doc", Owner)
+    assert has_metadata("Annotated[int, value]", loud, Owner)
+    with pytest.raises(TypeError, match="keyword"):
+        has_metadata("Annotated[int, Field.a(value)]", loud, Owner)
+
+
+def test_long_chain_of_calls_is_read_or_reported() -> None:
+    """A search needs no recursion, and extraction reports the limit."""
+    source = f"Annotated[int, Field.a{'(size=1)' * 3000}]"
+    try:
+        found = has_metadata(source, Field.a, Model)
+    except AnnotationTooComplexError:
+        return  # The parser gave up first.
+    assert found
+    try:
+        assert get_metadata(source, Model) == (Field.a(size=1),)
+    except AnnotationTooComplexError:
+        pass
+
+
+T = TypeVar("T")
+U = TypeVar("U")
+n = Field.n
+k = Field.k
+
+type Plain = Annotated[int, inst]
+type Tag[X] = Annotated[X, inst]
+type Drop[X] = int
+type Nested[X] = Tag[X] | None
+type Recursive[X] = X | list[Recursive[X]]
+type Growing[X] = list[Growing[Annotated[X, inst]]]
+type Function[**P] = Callable[P, Annotated[int, inst]]
+type Row[*Ts] = tuple[*Ts]
+
+# Aliases without the ``type`` statement.
+Old = Annotated[T, inst]
+OldUnion = Union[T, Annotated[int, inst]]  # noqa: UP007
+OldList = list[Annotated[T, inst]]
+OldPair = dict[Annotated[str, k], T]
+OldOrder = tuple[Annotated[U, k], T, U]
+TEXT = "Annotated[int, n]"
+LOOP = list["LOOP | Annotated[int, n]"]  # type: ignore[misc]
+
+
+class Box(Generic[T]):
+    """A generic class."""
+
+
+FORMS = [
+    "int",
+    "Annotated[int, n]",
+    "Annotated[Annotated[int, n], inst]",
+    "Annotated[int, n, n]",
+    "Annotated[typing.Literal['x'], n]",
+    "Annotated['Annotated[int, n]', k]",
+    "Annotated[Nested[Annotated[int, k]], n]",
+    "typing.Annotated[int, n]",
+    "Annotated[int, n] | None",
+    "typing.Optional[Annotated[int, n]]",
+    "Union[Annotated[int, n], Annotated[str, k]]",
+    "ClassVar[Annotated[int, n]]",
+    "typing.Final[Annotated[int, n]]",
+    "typing.Required[Annotated[int, n]]",
+    "typing.Literal['n', 'Annotated[int, n]']",
+    "list[Annotated[int, n]]",
+    "list['Annotated[int, n]']",
+    "type[Annotated[int, n]]",
+    "tuple[Annotated[int, n], ...]",
+    "tuple[()]",
+    "tuple[*tuple[Annotated[int, n], ...]]",
+    "tuple[Annotated[int, n], Annotated[int, n]]",
+    "tuple[Old, Old]",
+    "tuple[Old[int], Old[str]]",
+    "tuple[Plain, Plain]",
+    "typing.List[Annotated[int, n]]",
+    "typing.Dict[str, Annotated[int, n]]",
+    "Callable[[Annotated[int, n]], Annotated[str, k]]",
+    "Callable[..., Annotated[int, n]]",
+    "typing.Callable[[Annotated[int, n]], Annotated[int, n]]",
+    "typing.Callable[typing.Concatenate[Annotated[int, n], ...], int]",
+    "Box[Annotated[int, n]]",
+    "Plain",
+    "list[Plain]",
+    "Annotated[Plain, n]",
+    "Tag[int]",
+    "Tag[Annotated[int, n]]",
+    "Drop[Annotated[int, n]]",
+    "Nested[Annotated[int, n]]",
+    "Recursive[Annotated[int, n]]",
+    "Growing[Annotated[int, n]]",
+    "Function[[Annotated[int, n]]]",
+    "Row[Annotated[int, n], Annotated[str, k]]",
+    "Old",
+    "Old[Annotated[int, n]]",
+    "OldUnion[Annotated[int, n]]",
+    "OldList[Annotated[int, n]]",
+    "OldPair[Annotated[int, n]]",
+    "OldOrder[int, Annotated[int, n]]",
+    "TEXT",
+    "LOOP",
+    "T",
+]
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+@pytest.mark.parametrize("form", FORMS)
+def test_type_means_the_same_in_a_string(form: str, shallow: bool) -> None:
+    """The same metadata comes in the same order, and aliases are found."""
+    live = eval(form)
+
+    found = get_metadata(live, Model, shallow=shallow)
+    assert get_metadata(form, Model, shallow=shallow) == found
+    for alias in (Plain, Tag, Drop, Nested, Recursive, Row):
+        assert has_metadata(
+            form, alias, Model, shallow=shallow
+        ) is has_metadata(live, alias, Model, shallow=shallow)
+    # A shallow walk sees a part of what a deep one sees.
+    everything = get_metadata(live, Model)
+    assert all(item in everything for item in found)
+
+
+def test_metadata_repeats_as_often_as_it_is_written() -> None:
+    """Python shares equal annotations, which does not change the result."""
+    pair: Any = tuple[Annotated[int, n], Annotated[int, n]]
+
+    assert pair.__args__[0] is pair.__args__[1]
+    assert get_metadata(pair, Model) == (n, n)
+    # A ``type`` alias is read once, which also ends recursive ones.
+    assert get_metadata(tuple[Plain, Plain], Model) == (inst,)
+
+
+def test_list_that_contains_itself() -> None:
+    """Visiting ends for any live object."""
+    loop: list[object] = [Annotated[int, n]]
+    loop.append(loop)
+    assert get_metadata(loop, Model) == (n,)
+    assert typing.get_origin(LOOP) is list
+
+
+QUALIFIED = ClassVar[int]
+
+
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    [
+        ("ClassVar", True),
+        ("ClassVar[typing.Final[int]]", True),
+        ("Annotated[ClassVar[int], n]", True),
+        ("Annotated['ClassVar[int]', n]", True),
+        ("QUALIFIED", True),
+        ("typing.Final[ClassVar[int]]", False),
+        ("Annotated[int, ClassVar]", False),
+        ("TEXT", False),
+        ("LOOP", False),
+        ("Plain", False),
+    ],
+)
+def test_classvar_is_the_same_in_a_string(form: str, expected: bool) -> None:
+    """Names and ``Annotated`` are looked through in both."""
+    assert is_classvar(eval(form), Model) is expected
+    assert is_classvar(form, Model) is expected
+    assert is_classvar(typing.ForwardRef(form), Model) is expected

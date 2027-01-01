@@ -1,17 +1,24 @@
 """Tests for annotation inspection."""
 
+import builtins
 import sys
 from types import ModuleType
-from typing import Annotated, ClassVar, ForwardRef, Literal
+from typing import Annotated, ClassVar, ForwardRef, Literal, TypeVar
 
 import pytest
 
+import magic_marker
+import magic_marker.dataclasses
+import magic_marker.pydantic
 from magic_marker import (
     AnnotationTooComplexError,
     Marker,
     UnknownMarkerError,
     find_fields,
     find_in_mapping,
+    get_field_annotations,
+    get_field_metadata,
+    get_metadata,
     has_metadata,
     is_classvar,
 )
@@ -83,7 +90,6 @@ def test_finds_marker(annotation: object) -> None:
         Annotated[int, "required"],
         Literal["Annotated[int, required]"],
         "Literal['Annotated[int, required]']",
-        "Annotated[int, Field('required')]",
         "Annotated[int, Other.required]",
         "Annotated[int, Unimported.required]",
     ],
@@ -195,13 +201,18 @@ def test_base_module_is_used_only_for_annotated_bases(
 
 
 @pytest.mark.parametrize("base", [object, dict, Marker])
-def test_builtins_are_not_resolved_through_bases(base: type) -> None:
-    """Inheriting from a type does not bring builtins into scope."""
+def test_builtins_come_last(
+    monkeypatch: pytest.MonkeyPatch, base: type
+) -> None:
+    """They are found as in live code, whatever the class inherits from."""
 
     class Sub(base):  # type: ignore[misc, valid-type]
         pass
 
-    assert not has_metadata("Annotated[int, str]", str, Sub)
+    assert has_metadata("Annotated[int, str]", str, Sub)
+    monkeypatch.setitem(globals(), "str", body)
+    assert not has_metadata("Annotated[int, str]", builtins.str, Sub)
+    assert has_metadata("Annotated[int, str]", body, Sub)
 
 
 @pytest.mark.parametrize(
@@ -222,12 +233,10 @@ def test_finds_dotted_path(annotation: str, target: object) -> None:
 @pytest.mark.parametrize(
     ("annotation", "name"),
     [
-        ("Annotated[int, body.name]", "body.name"),
         ("Annotated[int, body._hidden]", "body._hidden"),
         ("Annotated[int, body.helper]", "body.helper"),
         ("Annotated[int, body.exists]", "body.exists"),
         ("Annotated[int, Field.body.exists]", "body.exists"),
-        ("Annotated[int, body.path.name]", "body.path.name"),
         ("Annotated[int, Field.body.helper]", "body.helper"),
     ],
 )
@@ -551,3 +560,410 @@ def test_shadowed_annotation_is_not_inspected() -> None:
     assert find_fields(Derived, Stateful("foo")) == ["y"]
     with pytest.raises(UnknownMarkerError):
         find_fields(Base, Stateful("foo"))
+
+
+@pytest.mark.parametrize("path", ["name", "body.name", "body.name.more"])
+def test_name_is_an_ordinary_path_segment(path: str) -> None:
+    """Live access and strings agree that ``name`` makes a child marker."""
+    live = Field(path)
+
+    assert has_metadata(f"Annotated[int, Field.{path}]", live, Model)
+    assert get_metadata(f"Annotated[int, Field.{path}]", Model) == (live,)
+
+
+class Limited(Marker):
+    """A marker class with a field to configure."""
+
+    max_len: int = 0
+
+
+limited = Limited("title")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Annotated[str, Limited.title(max_len=5)]",
+        "Annotated[str, limited(max_len=5)]",
+        "Annotated[str, limited(max_len=boom())]",
+    ],
+)
+def test_configured_marker_in_a_string_is_found(source: str) -> None:
+    """A search needs the class and path, so the call is not evaluated."""
+    assert has_metadata(source, limited, Model)
+    assert not has_metadata(source, Limited("other"), Model)
+    # Without the value of ``boom()`` there is no object to return.
+    known = () if "boom" in source else (limited(max_len=5),)
+    assert get_metadata(source, Model) == known
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Annotated[int, Limited.title.exists(1)]",
+        "Annotated[int, print('x')]",
+        "Annotated[int, (lambda: 1)()]",
+        "Annotated[int, boom().title()]",
+    ],
+)
+def test_other_calls_in_a_string_match_nothing(source: str) -> None:
+    """Only a call of a marker stands for a marker."""
+    assert not has_metadata(source, limited, Model)
+    assert not has_metadata(source, print, Model)
+    assert not has_metadata(source, Limited, Model)
+
+
+class Secret(Marker):
+    """A class used as a marker itself."""
+
+
+class Strong(Secret):
+    """A class that stands for a marker of ``Secret``."""
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        Annotated[int, Secret],
+        Annotated[int, Marker("Secret")],
+        list[Annotated[int, Secret]],
+        "Annotated[int, Secret]",
+        "Annotated[int, Marker.Secret]",
+    ],
+)
+@pytest.mark.parametrize("target", [Secret, Marker("Secret")])
+def test_class_and_its_marker_find_each_other(
+    annotation: object, target: object
+) -> None:
+    """Either form finds either form, live and in a string."""
+    assert has_metadata(annotation, target, Model)
+    assert not has_metadata(annotation, Strong, Model)
+    assert not has_metadata(annotation, Marker("Strong"), Model)
+    assert get_metadata(annotation, Model) == (target,)
+
+
+def test_class_does_not_stand_for_its_own_markers() -> None:
+    """``Secret`` is one marker, not every marker of the class."""
+    assert has_metadata(Annotated[int, Strong], Secret("Strong"), Model)
+    assert not has_metadata(Annotated[int, Secret.a], Secret, Model)
+    assert not has_metadata(Annotated[int, Strong], Secret, Model)
+
+
+def test_classes_of_the_same_name_do_not_match() -> None:
+    """A search tells classes from different modules apart."""
+    other = type(Marker)("Secret", (Marker,), {})
+
+    assert not has_metadata(Annotated[int, other], Secret, Model)
+    assert has_metadata(Annotated[int, other], other, Model)
+    assert has_metadata(Annotated[int, other], Marker("Secret"), Model)
+
+
+def test_marker_itself_is_not_a_marker() -> None:
+    """``Marker`` has no parent to name it, so it matches by identity."""
+    assert has_metadata(Annotated[int, Marker], Marker, Model)
+    assert not has_metadata(Annotated[int, Marker], Marker("Marker"), Model)
+
+
+def test_configured_class_in_a_class_search() -> None:
+    """The arguments of a configured marker do not matter to a search."""
+    configured = Limited("Narrow")(max_len=5)
+
+    class Narrow(Limited):
+        pass
+
+    assert has_metadata(Annotated[int, configured], Narrow, Model)
+    assert Narrow != configured
+
+
+class Labelled(Marker):
+    """A marker class that renames the first parameter."""
+
+    def __init__(self, label: str | None = None, size: int = 0) -> None:
+        """Take a field next to the name."""
+        super().__init__(label)
+        self.size = size
+
+
+configured_class = Limited(max_len=5)
+
+
+@pytest.mark.parametrize(
+    ("annotation", "target"),
+    [
+        (Annotated[int, configured_class], Limited),
+        ("Annotated[int, configured_class]", Limited),
+        ("Annotated[int, Limited(max_len=5)]", Limited),
+        ("Annotated[int, Limited(max_len=boom())]", Limited),
+        ("Annotated[int, Limited()]", Limited),
+        ("Annotated[int, Labelled(size=1)]", Labelled),
+    ],
+)
+def test_configured_class_is_found(annotation: object, target: type) -> None:
+    """``Limited(max_len=5)`` stands for ``Limited`` in every form."""
+    parent = Marker(target.__name__)
+
+    assert has_metadata(annotation, target, Model)
+    assert has_metadata(annotation, parent, Model)
+    assert has_metadata(annotation, target(), Model)
+    assert not has_metadata(annotation, target("title"), Model)
+    assert not has_metadata(annotation, Secret, Model)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Annotated[int, Limited('title')]",
+        "Annotated[int, Limited(marker_name='title')]",
+        "Annotated[int, Limited(**options)]",
+        "Annotated[int, Limited(*options)]",
+        "Annotated[int, Limited(NAME)]",
+        "Annotated[int, Limited('ti' + 'tle')]",
+        "Annotated[int, Limited(5)]",
+        "Annotated[int, Labelled(label='title')]",
+    ],
+)
+def test_call_that_may_name_a_marker_is_not_the_class(source: str) -> None:
+    """Such a call makes some other marker, and it is not evaluated."""
+    for target in (Limited, Labelled, Marker, Marker("Limited")):
+        assert not has_metadata(source, target, Model)
+
+
+def test_configured_class_is_a_target_and_a_root() -> None:
+    """It finds its class, and its children are those of the class."""
+    assert has_metadata(Annotated[int, Limited], configured_class, Model)
+    assert configured_class.title == Limited.title
+    source = "Annotated[int, configured_class.title]"
+    assert has_metadata(source, Limited.title, Model)
+    assert get_metadata(source, Model) == (Limited.title,)
+
+
+def test_configured_classes_of_the_same_name_do_not_match() -> None:
+    """As with the classes themselves."""
+    other = type(Marker)("Limited", (Marker,), {"max_len": 0})
+
+    assert not has_metadata(Annotated[int, other()], Limited, Model)
+    assert not has_metadata(Annotated[int, other()], Limited(), Model)
+    assert other() != Limited()
+    assert other() != Limited
+
+
+class Bare(Marker):
+    """A marker class whose constructor names no parameter."""
+
+    def __init__(*args: object, **fields: object) -> None:
+        """Pass everything on."""
+        Marker.__init__(*args, **fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("source", "target"),
+    [
+        ("Limited('title')", Limited.title),
+        ("Limited('title', max_len=boom())", Limited.title),
+        ("Limited(marker_name='title')", Limited.title),
+        ("Limited(max_len=1, marker_name='title')", Limited.title),
+        ("Limited('title')(max_len=5)", Limited.title),
+        ("Limited('a.b')", Limited.a.b),
+        ("Labelled(label='title')", Labelled.title),
+        ("Labelled('title', 5)", Labelled.title),
+        ("Bare('title')", Bare.title),
+        ("Marker('Limited')", Limited),
+        ("Limited(None)", Limited),
+        ("Limited(max_len=1)(max_len=2)", Limited),
+    ],
+)
+def test_name_in_a_string_call_is_read(source: str, target: object) -> None:
+    """A name written as a plain string needs no evaluation."""
+    annotation = f"Annotated[int, {source}]"
+
+    assert has_metadata(annotation, target, Model)
+    assert not has_metadata(annotation, Limited.other, Model)
+    assert not has_metadata(annotation, Secret, Model)
+
+
+def test_misspelled_name_in_a_string_call_raises() -> None:
+    """A closed class checks the name as it does for a live call."""
+    with pytest.raises(UnknownMarkerError, match="does not declare 'typo'"):
+        has_metadata("Annotated[int, Closed('typo')]", Closed.body, Model)
+    assert has_metadata("Annotated[int, Closed('body')]", Closed.body, Model)
+
+
+@pytest.mark.parametrize(
+    "module", [magic_marker, magic_marker.dataclasses, magic_marker.pydantic]
+)
+@pytest.mark.parametrize("cls", [Parent(), None, list[int]])
+def test_what_is_not_a_class_is_rejected(
+    module: ModuleType, cls: object
+) -> None:
+    """All three modules report it in the same way."""
+    with pytest.raises(TypeError, match="expected a class"):
+        module.find_fields(cls, required)
+    with pytest.raises(TypeError, match="expected a class"):
+        module.get_field_metadata(cls)
+    with pytest.raises(TypeError, match="expected a class"):
+        module.get_field_annotations(cls)
+
+
+def test_field_annotations_are_those_that_are_searched() -> None:
+    """They come in the same order, and the latest declaration wins."""
+    annotations = get_field_annotations(Derived)
+
+    assert list(annotations) == list(get_field_metadata(Derived))
+    assert find_in_mapping(annotations, required, Derived) == find_fields(
+        Derived, required
+    )
+
+
+def test_class_attribute_with_a_string_is_not_classvar() -> None:
+    """A plain value in a class body is a default and not an annotation."""
+
+    class Owner:
+        hint = "ClassVar[int]"
+
+    assert not is_classvar("hint", Owner)
+    assert not is_classvar("hint[int]", Owner)
+
+
+def test_self_referring_string_is_not_classvar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Following names ends."""
+    monkeypatch.setitem(globals(), "LOOP", "LOOP")
+    assert not is_classvar("LOOP", Model)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "make(Annotated[int, required])",
+        "make(item=Annotated[int, required])[int]",
+        "Annotated[int, required] if flag else int",
+    ],
+)
+def test_deep_search_enters_any_expression(annotation: str) -> None:
+    """What a call makes of its arguments is unknown, and they are read."""
+    assert found(annotation)
+    assert not has_metadata(annotation, required, Model, shallow=True)
+
+
+_T = TypeVar("_T")
+LOOP_ALIAS = dict[_T, "LOOP_ALIAS[Annotated[_T, required]]"]  # type: ignore
+
+
+@pytest.mark.parametrize("shallow", [False, True])
+def test_recursive_alias_without_type_statement_ends(shallow: bool) -> None:
+    """A generic alias may lead back to itself through a string."""
+    for annotation in (LOOP_ALIAS, LOOP_ALIAS[int], "LOOP_ALIAS[int]"):
+        assert has_metadata(annotation, required, Model, shallow=shallow) is (
+            not shallow
+        )
+
+
+def make_reference(source: str, **names: object) -> ForwardRef:
+    """Create a reference with names, as Python 3.14 does for lazy ones."""
+    reference = ForwardRef(source)
+    vars(ForwardRef)["__extra_names__"].__set__(reference, names)
+    return reference
+
+
+@needs_lazy_annotations
+def test_forward_reference_to_itself_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reference with its own names is visited once."""
+    reference = make_reference("LOOP | Annotated[int, name]", name=required)
+    monkeypatch.setitem(globals(), "LOOP", reference)
+    assert get_metadata(reference, Model) == (required,)
+
+
+class Proxy:
+    """Answers every attribute, as the proxies of some libraries do."""
+
+    def __getattr__(self, name: str) -> object:
+        """Fail, because reading it would run foreign code."""
+        raise AssertionError(f"read {name!r} of a foreign object")
+
+
+proxy = Proxy()
+
+
+def test_foreign_object_is_not_asked_for_attributes() -> None:
+    """Inspection reads no attribute of an object that it does not know."""
+
+    class Model:
+        pass
+
+    for annotation in ("proxy", proxy):
+        assert not is_classvar(annotation, Model)
+        assert not has_metadata(annotation, Marker("a"), Model)
+        assert get_metadata(annotation, Model) == ()
+
+
+def make_modules(
+    monkeypatch: pytest.MonkeyPatch, first: str, second: str
+) -> ModuleType:
+    """Run two modules, where the second one may import the first."""
+    for name, source in (("fake_first", first), ("fake_second", second)):
+        module = ModuleType(name)
+        monkeypatch.setitem(sys.modules, name, module)
+        exec(source, module.__dict__)
+    return module
+
+
+def test_each_field_uses_the_names_of_its_own_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same name may mean different markers in a base and a subclass."""
+    module = make_modules(
+        monkeypatch,
+        "tag = object()\nclass Base:\n    a: 'Annotated[int, tag]'\n",
+        "from fake_first import Base\ntag = object()\n"
+        "class Child(Base):\n    b: 'Annotated[int, tag]'\n",
+    )
+    base_tag = vars(sys.modules["fake_first"])["tag"]
+
+    assert find_fields(module.Child, base_tag) == ["a"]
+    assert find_fields(module.Child, module.tag) == ["b"]
+
+
+def test_string_alias_in_the_module_of_a_base_is_followed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A string is a type there, as in the module of the owner."""
+    module = make_modules(
+        monkeypatch,
+        "tag = object()\nAlias = 'Annotated[int, tag]'\n"
+        "class Base:\n    a: int\n",
+        "from fake_first import Base, tag\nclass Child(Base):\n    pass\n",
+    )
+
+    assert has_metadata("Alias", module.tag, module.Child)
+
+
+def test_class_attribute_wins_over_module_name() -> None:
+    """A class body sees its own names before those of the module."""
+
+    class Model:
+        required = Field("local")
+
+    assert has_metadata("Annotated[int, required]", Model.required, Model)
+    assert not has_metadata("Annotated[int, required]", required, Model)
+
+
+@needs_lazy_annotations
+def test_names_of_a_reference_are_its_own() -> None:
+    """Equal texts may stand for different objects."""
+    one, two = object(), object()
+    references = [
+        make_reference("Annotated[int, name]", name=one),
+        make_reference("Annotated[int, name]", name=two),
+    ]
+
+    assert get_metadata(references, Model) == (one, two)
+
+
+@needs_lazy_annotations
+def test_classvar_is_found_by_the_name_of_a_reference() -> None:
+    """``is_classvar`` uses these names too."""
+    assert is_classvar(make_reference("name[int]", name=ClassVar), Model)
+    assert not is_classvar(make_reference("name[int]"), Model)

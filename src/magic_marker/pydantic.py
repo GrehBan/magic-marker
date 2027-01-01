@@ -1,6 +1,6 @@
 """Search the fields of pydantic models, without depending on pydantic."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from typing import (
     Annotated,
     Any,
@@ -13,13 +13,17 @@ from typing import (
     runtime_checkable,
 )
 
+from magic_marker._compat import class_annotations
+from magic_marker._expression import is_same_metadata
 from magic_marker.introspection import (
-    declarations,
+    AnnotatedField,
+    check_class,
     get_metadata,
-    has_metadata,
     has_unbound_names,
+    read_fields,
+    search_fields,
 )
-from magic_marker.marker import Marker
+from magic_marker.marker import marker_key
 
 
 @runtime_checkable
@@ -49,17 +53,18 @@ class PydanticField(Protocol):
 def get_field_annotations(
     cls: type[PydanticModel],
 ) -> dict[str, object]:
-    """Return the annotations that pydantic collected for a model.
+    """Return the annotations that ``find_fields`` searches.
+
+    Args:
+        cls: Model class whose fields are read.
+
+    Returns:
+        Annotations by field name, in the same order.
 
     Raises:
         TypeError: ``cls`` is not a pydantic model.
     """
-    fields: Mapping[str, PydanticField] | None = getattr(
-        cls, "__pydantic_fields__", None
-    )
-    if fields is None:
-        raise TypeError(f"{cls.__name__} is not a pydantic model")
-    return {name: field.rebuild_annotation() for name, field in fields.items()}
+    return {name: annotation for name, annotation, _ in _fields(cls)}
 
 
 def find_fields(
@@ -80,16 +85,13 @@ def find_fields(
         Field names in the order of ``model_fields``.
 
     Raises:
-        TypeError: ``cls`` is not a pydantic model.
         AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a pydantic model, or a string calls a marker
+            with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    return [
-        name
-        for name, annotation, owner in _fields(cls)
-        if has_metadata(annotation, target, owner, shallow=shallow)
-    ]
+    return search_fields(_fields(cls), target, shallow)
 
 
 def get_field_metadata(
@@ -107,27 +109,36 @@ def get_field_metadata(
         Metadata by field name, as ``get_metadata`` returns it.
 
     Raises:
-        TypeError: ``cls`` is not a pydantic model.
         AnnotationTooComplexError: A string annotation is nested too deeply.
+        TypeError: ``cls`` is not a pydantic model, or a string calls a marker
+            with arguments that it rejects.
         UnknownMarkerError: A string names a path that its marker class does
             not declare.
     """
-    return {
-        name: get_metadata(annotation, owner, shallow=shallow)
-        for name, annotation, owner in _fields(cls)
-    }
+    return read_fields(_fields(cls), shallow)
 
 
-def _fields(
-    cls: type[PydanticModel],
-) -> Iterator[tuple[str, object, type]]:
+def _fields(cls: type[PydanticModel]) -> Iterator[AnnotatedField]:
     """Yield each field with its annotation and the class declaring it."""
-    annotations = get_field_annotations(cls)
-    declared = declarations(cls)
-    for name, annotation in annotations.items():
+    check_class(cls)
+    fields: dict[str, PydanticField] | None = getattr(
+        cls, "__pydantic_fields__", None
+    )
+    if fields is None:
+        raise TypeError(f"{cls.__name__} is not a pydantic model")
+    declared: dict[str, tuple[object, type]] = {}
+    missing = set(fields)
+    for base in cls.__mro__[:-1]:
+        if not missing:
+            break
+        annotations = class_annotations(base)
+        for name in missing & annotations.keys():
+            declared[name] = annotations[name], base
+        missing -= annotations.keys()
+    for name, field in fields.items():
+        annotation = field.rebuild_annotation()
         raw, owner = declared.get(name, (None, cls))
         if owner is not cls:
-            field: PydanticField = cls.__pydantic_fields__[name]
             annotation = _as_declared(name, raw, owner, field, annotation)
         yield name, annotation, owner
 
@@ -146,13 +157,22 @@ def _as_declared(
     """
     own = vars(owner).get("__pydantic_fields__", {}).get(name)
     if own is not None:
+        if own.annotation is field.annotation:
+            return annotation
         # ``owner`` is a model, so it knows what it could not resolve.
         unresolved = any(True for _ in _forward_texts(own.annotation))
         return own.rebuild_annotation() if unresolved else annotation
     if not any(has_unbound_names(s, owner) for s in _forward_texts(raw)):
         return annotation
     # A mixin outside pydantic: keep the constraints pydantic collected.
-    kept = [m for m in field.metadata if not isinstance(m, Marker)]
+    # Markers may be those of the subclass, and ``raw`` tells the rest.
+    read = get_metadata(raw, owner, shallow=True)
+    kept = [
+        item
+        for item in field.metadata
+        if marker_key(item) is None
+        and not any(is_same_metadata(item, known) for known in read)
+    ]
     return Annotated[raw, *kept] if kept else raw
 
 

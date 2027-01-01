@@ -107,7 +107,11 @@ type = "layers"
 layers = [
     "magic_marker.dataclasses | magic_marker.pydantic",
     "magic_marker.introspection",
-    "magic_marker.marker | magic_marker._compat | magic_marker._sentinel",
+    "magic_marker._walk",
+    "magic_marker._expression",
+    "magic_marker.marker",
+    "magic_marker._names",
+    "magic_marker._compat",
 ]
 # ``Marker.exists`` imports the search inside the method.
 ignored_imports = ["magic_marker.marker -> magic_marker.introspection"]

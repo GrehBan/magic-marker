@@ -4,6 +4,7 @@ from magic_marker.introspection import (
     AnnotationTooComplexError,
     find_fields,
     find_in_mapping,
+    get_field_annotations,
     get_field_metadata,
     get_metadata,
     has_metadata,
@@ -11,9 +12,12 @@ from magic_marker.introspection import (
 )
 from magic_marker.marker import Marker, UnknownMarkerError
 
+M = Marker
+
 __all__ = [
     # Markers
     "Marker",
+    "M",
     # Search: one annotation, a mapping of them, a class
     "has_metadata",
     "find_in_mapping",
@@ -22,6 +26,7 @@ __all__ = [
     # Extraction: one annotation, a class
     "get_metadata",
     "get_field_metadata",
+    "get_field_annotations",
     # Errors
     "UnknownMarkerError",
     "AnnotationTooComplexError",

@@ -22,30 +22,38 @@ uv run --isolated --no-default-groups --with pytest --with pydantic -p 3.13 pyte
 - Keep the code valid on 3.13: no `sentinel` builtin, and `annotationlib` only behind the version check in `_compat.py`. Tests that need lazy annotations are skipped below 3.14.
 - `ruff format .` also reformats the Python code blocks in `README.md`.
 - `tests/test_readme.py` runs every `python` block in `README.md` in its own fresh module, so each block needs its own imports and definitions.
-- `import-linter` enforces that `introspection` may import `marker`, `_compat` and `_sentinel`, never the reverse. `dataclasses.py` and `pydantic.py` sit above `introspection` and do not import each other. The one exception is the import inside `Marker.exists`.
+- `import-linter` enforces the layers, each importing only what is below it: `dataclasses.py` and `pydantic.py` (not each other), `introspection`, `_walk`, `_expression`, `marker`, `_names`, `_compat`. The one exception is the import inside `Marker.exists`.
 
 - `.github/workflows/ci.yml` runs these checks on Python 3.13, 3.14 and 3.15. Change it together with this list; actions are pinned by commit SHA.
 
 ## API naming
 
-A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Extraction is `get_metadata(annotation, owner)` and `get_field_metadata(cls)`. Every search and extraction takes `shallow`. Adapters for a kind of class are submodules that expose the same `find_fields`, `get_field_metadata` and `get_field_annotations`.
+A search takes what is searched first and the target second: `has_metadata(annotation, target, owner)`, `find_in_mapping(annotations, target, owner)`, `find_fields(cls, target)`. Extraction is `get_metadata(annotation, owner)` and `get_field_metadata(cls)`, and `get_field_annotations(cls)` returns what both read. Every search and extraction takes `shallow`. Adapters for a kind of class are submodules that expose the same `find_fields`, `get_field_metadata` and `get_field_annotations`.
 
 ## Architecture
 
 The public API is deliberately small and is exactly `__all__` in `__init__.py`; everything else is private. There is no global state apart from the parse cache.
 
 **`marker.py`: markers.**
-- A marker is its exact class plus a dotted `name`. `==` also compares extra instance attributes; annotation search does not.
+- A marker is its exact class plus a dotted path, stored as `_marker_name`: private names cannot be path segments, so it takes none away. Do not use a double underscore, which is mangled only inside class bodies. `==` also compares extra instance attributes; annotation search does not.
+- Calling a marker returns a copy with fields replaced. The descriptor `MarkerCall` and `dataclass_transform` exist for Pyright, which derives the keywords of the call from the constructor; the decorator sits on the metaclass so that the positional `_marker_name` field counts. mypy crashes on a generic `__get__` behind `__call__`, hence the `MYPY` branch. No check here runs Pyright: try a change to these signatures in both.
+- `mypy_plugin.py` gives mypy the same keywords. Only mypy imports it, so nothing in the package may. It uses internal mypy API; `tests/test_mypy_plugin.py` runs mypy over a module whose `# E:` comments are the expected errors. `M` is an alias of `Marker`.
+- A subclass stands for the marker of its parent with the name of the class: `class X(Marker)` equals `Marker("X")`. `marker_key` is the one definition of this identity, used by `MarkerMeta.__eq__`, by `__hash__` and by the search. Two classes match only by identity.
+- An instance without a name (`_marker_name` is `None`) stands for its class: `X(size=1)` is the configured `X`. `same_marker` covers this and is what `==` and the search share. `__init__` stays a plain method: as a descriptor it makes Pyright reject `Marker("a")`.
+- `exists` is the descriptor `Exists`, so that it works on a class as well. The second argument of its `__get__` is the class of the marker, not the `owner` of a search: the caller passes that one.
 - Unknown public attributes create child markers on instances and on classes (`MarkerMeta.__getattr__`). Every public method added to `Marker` removes that name from the paths; `exists` is one.
 - `class X(Marker, paths=(...))` closes a class: `_check_path` rejects other names with `UnknownMarkerError`. It is the single check used by the constructor and by string matching. A closed class also constrains its subclasses.
 
-**`introspection.py`: two paths that meet.**
-- `find_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and searches the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
-- `_Walk` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike, yielding `_Hit`s. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments.
-- A dotted metadata name in a string that does not resolve goes to `_marker_paths`, which decides what live attribute access would have built.
+**Inspection: `introspection.py` over `_walk.py` over `_expression.py` over `_names.py`.**
+- `introspection.py` holds the public functions. `search_fields` and `read_fields` take `(name, annotation, owner)` and serve all three kinds of class; an adapter only has to list its fields that way.
+- `class_fields` reads each class of the MRO through `_compat.class_annotations` (`Format.FORWARDREF` from 3.14) and keeps the latest annotation of each name with its declaring class as `owner`. Do not replace it with `typing.get_type_hints()`, which evaluates strings.
+- `_walk.py` is the only traversal, for searches and extraction. It keeps an explicit stack and visits live objects and string ASTs alike; both end up in `_form`. A shallow walk enters only `Annotated`, unions, qualifiers, aliases and forward references, and binds alias type parameters to their arguments. Live objects are not deduplicated: Python shares equal annotations, so that would lose metadata that a string repeats. Only `type` aliases, equal strings and lists are visited once, which ends recursion.
+- `_expression.py` is the only reader of a metadata expression in a string. It returns live objects, a `_Written` marker (class, name and how to make it), a `_Display` (list, tuple, set or dictionary) or `MISSING`. `is_same_metadata` is the only comparison.
+- `_names.py` parses strings and finds names. A `Namespace` lists the dictionaries of one owner and lives for one call, so it is no cache. `resolve_type` in `_walk.py` adds the `typing` forms that were imported for type checkers only.
+- A string means what the live annotation means. `tests/test_parity.py` compares the two over lists of metadata expressions and of types: add a new form there first.
 
 **`pydantic.py`: pydantic models, without importing pydantic.**
-- It takes as `owner` the class that declared each field, found by `introspection.declarations`. Pydantic resolves a name missing there with the names of the subclass, so `_as_declared` falls back to the declaring class for such a field.
+- It takes as `owner` the class that declared each field, found by `introspection.class_fields`. Pydantic resolves a name missing there with the names of the subclass, so `_as_declared` falls back to the declaring class for such a field.
 - It reads `__pydantic_fields__` through protocols; pydantic is a dev dependency only, used by the tests.
 - The protocols must accept a real `BaseModel` under mypy (`model_fields` cannot: it is a descriptor). Check with `uv run mypy src tests/test_pydantic.py tests/test_dataclasses.py`.
 
@@ -54,16 +62,16 @@ The public API is deliberately small and is exactly `__all__` in `__init__.py`; 
 
 ## Invariants
 
-Inspecting a string annotation has no side effects. Keep these when changing `introspection.py`:
+Inspecting a string annotation has no side effects. Keep these when changing the inspection modules:
 
 - Never `eval` annotation strings or use `typing.get_type_hints()`. Parse with `ast.parse(mode="eval")`.
 - Resolve names only through `vars()` of classes and modules, never `getattr`. This avoids running descriptors, and on markers it would invent child markers.
-- Compare metadata by identity, or by exact class and `name` for markers. Never call `==` on arbitrary metadata.
-- Never create a marker while matching; compare names instead. Only `get_metadata` builds `cls(path)`, because it has to return an object. The instance attributes of a marker that does not exist yet come from `__static_attributes__`, never from the search target.
+- Compare metadata by identity, or by exact class and `_marker_name` for markers. Only the types in `_CONSTANTS` are compared by value. Never call `==` on arbitrary metadata, which includes `in` on a list of it.
+- Never create a marker while matching; compare names instead. Only `get_metadata` calls `_Written.make`, because it has to return an object. The instance attributes of a marker that does not exist yet come from `__static_attributes__`, never from the search target.
 - Cache only parsed ASTs, never owners, resolved values or match results.
 - Parser limits raise `AnnotationTooComplexError`; other invalid text is silently opaque.
 - Plain strings, lists and tuples found in class attributes are field defaults and are not traversed.
-- Do not traverse `Literal` arguments. Calls, strings and arbitrary expressions in `Annotated` metadata positions stay opaque.
+- Do not traverse `Literal` arguments. In `Annotated` metadata positions a string is a value and not an annotation. Calls there are never evaluated: only calls of markers are read, and what is unknown stays `MISSING`.
 - Reading a PEP 695 alias's `__value__` does run code. So does reading unquoted annotations (on 3.13 they already ran when the class was defined), which only `find_fields` does: no `annotationlib` format avoids execution (`Format.STRING` also calls `__annotate__` with real globals once).
 
 ## Style

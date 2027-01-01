@@ -128,11 +128,12 @@ def test_metadata_of_an_argument_comes_before_that_of_its_alias() -> None:
 
 
 def test_metadata_written_in_a_string() -> None:
-    """Constants are kept, calls are left out and nothing is executed."""
-    source = "Annotated[int, Tag.a, 'doc', 5, boom(), 1 + 1]"
-    assert get_metadata(source, Owner) == (a, "doc", 5)
-    # A constant in a string still is not a search target.
-    assert not has_metadata(source, "doc", Owner)
+    """Literals are kept, unknown calls are left out, nothing is executed."""
+    source = "Annotated[int, Tag.a, 'doc', -5, (1, 2), boom(), 1 + 1]"
+    assert get_metadata(source, Owner) == (a, "doc", -5, (1, 2))
+    assert has_metadata(source, "doc", Owner)
+    assert has_metadata(source, -5, Owner)
+    assert not has_metadata(source, -5.0, Owner)
 
 
 def test_metadata_objects_are_returned_as_they_are() -> None:
